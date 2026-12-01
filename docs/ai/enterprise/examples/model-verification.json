@@ -1,0 +1,20 @@
+{
+  "models": 9,
+  "live_worker_finished": true,
+  "frames": 350,
+  "udp_original": true,
+  "synthetic_live": {
+    "inflight_scored": {
+      "inflight-lstm-64x2": 160,
+      "inflight-lstm-128x4": 160,
+      "inflight-transformer-64x2": 160,
+      "inflight-transformer-128x4": 160,
+      "inflight-lstm-32x2": 160
+    },
+    "whole_models": 4,
+    "whole_valid_frames": 260
+  },
+  "offline_egress": "[Errno 101] Network is unreachable",
+  "platform": "linux",
+  "backend_exit": 0
+}

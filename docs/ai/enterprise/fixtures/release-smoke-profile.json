@@ -1,0 +1,20 @@
+{
+  "schema": "drone.real-aircraft/1",
+  "id": "release-smoke-px4",
+  "name": "Release smoke PX4",
+  "autopilot": "px4",
+  "rotor_count": 4,
+  "series_cells": 4,
+  "capacity_ah": 12,
+  "motor_channels": {
+    "front_right": 1,
+    "front_left": 2,
+    "rear_right": 3,
+    "rear_left": 4
+  },
+  "output_min": 1000,
+  "output_max": 2000,
+  "imu_instance": 0,
+  "battery_instance": 0,
+  "actuator_instance": 0
+}

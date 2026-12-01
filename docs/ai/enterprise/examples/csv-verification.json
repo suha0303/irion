@@ -1,0 +1,52 @@
+{
+  "platform": "Ubuntu x64",
+  "path": "Installed desktop download",
+  "encoding": "UTF-8 BOM",
+  "line_separator": "CRLF",
+  "fields": [
+    "model_id",
+    "segment",
+    "time_us",
+    "signal",
+    "unit",
+    "rule",
+    "measured",
+    "predicted"
+  ],
+  "rows": 350,
+  "step_us": 100000,
+  "first_sample": {
+    "model_id": "inflight-lstm-64x2",
+    "segment": "1",
+    "time_us": "3000000",
+    "signal": "pack_voltage",
+    "unit": "V",
+    "rule": "original",
+    "measured": "16.373157305333496",
+    "predicted": ""
+  },
+  "last_sample": {
+    "model_id": "inflight-lstm-64x2",
+    "segment": "1",
+    "time_us": "37900000",
+    "signal": "pack_voltage",
+    "unit": "V",
+    "rule": "original",
+    "measured": "15.84965728081809",
+    "predicted": "15.742439104323097"
+  },
+  "reopened_release_result": "v0.2.0-rc.4",
+  "after_model_and_signal_change": {
+    "rows": 350,
+    "first_sample": {
+      "model_id": "inflight-transformer-64x2",
+      "segment": "1",
+      "time_us": "3000000",
+      "signal": "roll_rate",
+      "unit": "rad/s",
+      "rule": "original",
+      "measured": "0.039094260217353016",
+      "predicted": ""
+    }
+  }
+}

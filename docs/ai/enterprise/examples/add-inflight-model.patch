@@ -1,0 +1,122 @@
+diff --git a/UI/backend/arion/local_flight.py b/UI/backend/arion/local_flight.py
+index 342b0e3..684ea48 100644
+--- a/UI/backend/arion/local_flight.py
++++ b/UI/backend/arion/local_flight.py
+@@ -22,6 +22,7 @@ FLIGHT_MODELS = [
+     (model.replace("whole-run-", "inflight-"), label)
+     for model, label in WHOLE_MODELS
+ ]
++FLIGHT_MODELS.append(("inflight-lstm-32x2", "LSTM · 32 × 2 (실습)"))
+ TRAINING_ROLES = ("adaptation", "calibration", "evaluation")
+ CANDIDATE_ACTIONS = {"adapt_models", "import_candidate"}
+ ANALYSIS_JOB_ACTIONS = {
+diff --git a/UI/desktop/main.cjs b/UI/desktop/main.cjs
+index 9abc74f..b103d6d 100644
+--- a/UI/desktop/main.cjs
++++ b/UI/desktop/main.cjs
+@@ -82,7 +82,7 @@ async function startBackend() {
+     try {
+       const response = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(1000) });
+       const health = await response.json();
+-      if (health?.status === 'ok' && health.model_count === 8) return url;
++      if (health?.status === 'ok' && health.model_count === 9) return url;
+       lastHealth = `HTTP ${response.status} · ${health?.model_count ?? 0}개 모델`;
+     } catch (error) {
+       lastHealth = error.cause?.code || error.message;
+@@ -137,7 +137,7 @@ if (!app.requestSingleInstanceLock()) {
+     if (smoke) {
+       const catalog = await fetch(`${url}/api/local-ai/catalog`).then((response) => response.json());
+       const title = window.getTitle();
+-      if (title !== 'ARION · 비행 인사이트' || catalog.models?.length !== 8) {
++      if (title !== 'ARION · 비행 인사이트' || catalog.models?.length !== 9) {
+         throw new Error(`데스크톱 화면 또는 비행 모델 확인 실패: ${JSON.stringify({
+           title, models: catalog.models?.length,
+         })}`);
+diff --git a/UI/desktop/release_check.py b/UI/desktop/release_check.py
+index afd5d0b..f4a3b04 100644
+--- a/UI/desktop/release_check.py
++++ b/UI/desktop/release_check.py
+@@ -153,9 +153,9 @@ def analyze(client, fixture):
+         except ConnectError:
+             return None
+ 
+-    assert wait_for(health, 12)["model_count"] == 8
++    assert wait_for(health, 12)["model_count"] == 9
+     models = [model["id"] for model in get("/local-ai/catalog")["models"]]
+-    assert len(models) == 8
++    assert len(models) == 9 and "inflight-lstm-32x2" in models
+     with fixture.open("rb") as stream:
+         log = done(post("/local-ai/logs", files={"file": (fixture.name, stream)}))
+     assert log["result"]["autopilot"] == "px4"
+@@ -199,7 +199,7 @@ def analyze(client, fixture):
+         )
+     )
+     model_result = result["result"]["flight_analysis"]
+-    assert not model_result["failures"] and len(model_result["analyses"]) == 8
++    assert not model_result["failures"] and len(model_result["analyses"]) == 9
+     assert all(
+         model["evaluation"][0]["scored_frames"] > 0
+         for model in model_result["analyses"]
+@@ -244,7 +244,7 @@ def analyze(client, fixture):
+             "imu_id": 0,
+         },
+     )
+-    assert len(running["forecast_models"]) == 4
++    assert len(running["forecast_models"]) == 5
+     finished = post(f"/sessions/{session['run_id']}/finish", {})
+     assert finished["storage"] == "udp-wire/1"
+     assert finished["input_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+diff --git a/UI/frontend/src/LocalLive.tsx b/UI/frontend/src/LocalLive.tsx
+index d567ee6..5f87e90 100644
+--- a/UI/frontend/src/LocalLive.tsx
++++ b/UI/frontend/src/LocalLive.tsx
+@@ -202,7 +202,7 @@ export default function LocalLive({
+             메시지가 없으면 예측을 보류합니다.
+           </p>
+           <button className="button primary" disabled={busy || !version} onClick={start}>
+-            {busy ? '연결 중…' : '비행 중 모델 4종 시작'}
++            {busy ? '연결 중…' : '비행 중 모델 5종 시작'}
+           </button>
+         </details>
+       )}
+@@ -210,7 +210,7 @@ export default function LocalLive({
+       {state.scope && (
+         <p>
+           {state.scope === 'simulation_test' ? '시뮬레이터 통신 시험' : '실기체 입력'} · 비행 중
+-          모델 4종 · 10초 지연 판정
++          모델 5종 · 10초 지연 판정
+         </p>
+       )}
+       {state.prediction && (
+diff --git a/ai/learning/flight_models/models.py b/ai/learning/flight_models/models.py
+index 188f6d1..e766b42 100644
+--- a/ai/learning/flight_models/models.py
++++ b/ai/learning/flight_models/models.py
+@@ -32,6 +32,10 @@ VARIANTS = {
+ }
+ 
+ 
++EXERCISE_VARIANT = Variant("inflight", "lstm", 32, 2)
++VARIANTS[EXERCISE_VARIANT.name] = EXERCISE_VARIANT
++
++
+ def past_mask(length, device):
+     return torch.ones(length, length, dtype=torch.bool, device=device).triu(1)
+ 
+diff --git a/ai/tests/test_flight_models.py b/ai/tests/test_flight_models.py
+index 80d73b5..3243959 100644
+--- a/ai/tests/test_flight_models.py
++++ b/ai/tests/test_flight_models.py
+@@ -262,9 +262,10 @@ def test_buffered_live_journal_matches_prepared_flight_edges(
+         assert all(list(row["models"]) == inflight for row in journal)
+ 
+ 
+-def test_eight_exact_models_and_whole_voltage_blindness():
++def test_nine_models_and_whole_voltage_blindness():
+     torch.set_num_threads(2)
+-    assert len(VARIANTS) == 8
++    assert len(VARIANTS) == 9
++    assert "inflight-lstm-32x2" in VARIANTS
+     x = torch.randn(2, 181, 19, generator=torch.Generator().manual_seed(5))
+     lengths = torch.tensor([151, 181])
+     for name, variant in VARIANTS.items():

@@ -1,0 +1,179 @@
+diff --git a/UI/frontend/src/PredictionChart.tsx b/UI/frontend/src/PredictionChart.tsx
+index 34aa4ed..c922e58 100644
+--- a/UI/frontend/src/PredictionChart.tsx
++++ b/UI/frontend/src/PredictionChart.tsx
+@@ -1,5 +1,6 @@
+ import { useEffect, useMemo, useState, type ReactNode } from 'react';
+ import { api } from './api';
++import { analysisCsv } from './analysisCsv';
+ import { PredictionPlot, PredictionSignalSelect, type PredictionData } from './BufferedFlightChart';
+ import { V02_RULES, type V02Prediction, type V02Rule } from './local-flight-types';
+ import type { MonitorTimeline } from './FlightAnalysisViews';
+@@ -42,24 +43,30 @@ export default function PredictionChart({
+   modelSelect?: ReactNode;
+   timeline?: MonitorTimeline;
+ }) {
+-  const [data, setData] = useState<Data>();
+-  const [error, setError] = useState('');
++  const graphPath = `/local-ai/flight-models/jobs/${jobId}/graphs/${modelId}/${index}`;
++  const [loaded, setLoaded] = useState<{ path: string; data?: Data; error?: string }>();
++  const [exportError, setExportError] = useState('');
++  const data = loaded?.path === graphPath ? loaded.data : undefined;
++  const error = loaded?.path === graphPath ? loaded.error : undefined;
+   const [part, setPart] = useState(0);
+   const [signal, setSignal] = useState(3);
+   const [comparison, setComparison] = useState<V02Rule>();
+   useEffect(() => {
+     const controller = new AbortController();
+-    api<Data>(`/local-ai/flight-models/jobs/${jobId}/graphs/${modelId}/${index}`, {
++    setPart(0);
++    setComparison(undefined);
++    setExportError('');
++    api<Data>(graphPath, {
+       signal: controller.signal,
+     })
+       .then((series) => {
+-        if (!controller.signal.aborted) setData(series);
++        if (!controller.signal.aborted) setLoaded({ path: graphPath, data: series });
+       })
+       .catch((failure) => {
+-        if (!controller.signal.aborted) setError(String(failure));
++        if (!controller.signal.aborted) setLoaded({ path: graphPath, error: String(failure) });
+       });
+     return () => controller.abort();
+-  }, [jobId, modelId, index]);
++  }, [graphPath]);
+ 
+   const segment = data?.segments[part];
+   const rule = compare && comparison && segment?.rules?.[comparison] ? comparison : primaryRule;
+@@ -86,12 +93,49 @@ export default function PredictionChart({
+     };
+   }, [modelId, segment, part, rule, origin]);
+ 
++  function download() {
++    if (!segment || !data || !projection?.frames.length) return;
++    setExportError('');
++    const target = data.task === 'inflight' ? signal : 3;
++    try {
++      const csv = analysisCsv(
++        modelId,
++        part + 1,
++        target,
++        rule,
++        projection.frames.map((row, i) => ({
++          timeUs: segment.time_us[i],
++          measured: row.observed[target] ?? null,
++          predicted: row.predicted[target] ?? null,
++        })),
++      );
++      const url = URL.createObjectURL(
++        new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }),
++      );
++      const link = document.createElement('a');
++      link.href = url;
++      link.download = `arion-${jobId}-${modelId}-${part + 1}.csv`;
++      document.body.append(link);
++      try {
++        link.click();
++      } finally {
++        link.remove();
++        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
++      }
++    } catch {
++      setExportError('CSV 파일을 준비하지 못했습니다. 그래프를 다시 연 후 시도하세요.');
++    }
++  }
++
+   return (
+     <section className="buffered-chart" aria-label="실측·예측·이상 점수 그래프">
+       <h3>실측·예측·이상 점수 그래프</h3>
+       {data && segment && (
+         <div className="buffered-chart-controls">
+           {modelSelect}
++          <button className="button small" disabled={!projection?.frames.length} onClick={download}>
++            현재 분석 구간 CSV 내려받기
++          </button>
+           {data.segments.length > 1 && (
+             <label className="form-label">
+               분석 구간
+@@ -129,6 +173,7 @@ export default function PredictionChart({
+           )}
+         </div>
+       )}
++      {exportError && <p role="alert">{exportError}</p>}
+       {error ? (
+         <p role="alert">{error}</p>
+       ) : projection ? (
+diff --git a/UI/frontend/src/analysisCsv.test.ts b/UI/frontend/src/analysisCsv.test.ts
+new file mode 100644
+index 0000000..913c135
+--- /dev/null
++++ b/UI/frontend/src/analysisCsv.test.ts
+@@ -0,0 +1,24 @@
++import { describe, expect, it } from 'vitest';
++import { analysisCsv } from './analysisCsv';
++
++describe('analysis CSV', () => {
++  it('preserves raw time, the selected rule, units and valid zero', () => {
++    const csv = analysisCsv('inflight-lstm-64x2', 1, 3, 'original', [
++      { timeUs: 3000000, measured: 16.4, predicted: null },
++      { timeUs: 3100000, measured: 0, predicted: 16.3 },
++    ]);
++    expect(csv).toBe(
++      'model_id,segment,time_us,signal,unit,rule,measured,predicted\r\n' +
++        'inflight-lstm-64x2,1,3000000,pack_voltage,V,original,16.4,\r\n' +
++        'inflight-lstm-64x2,1,3100000,pack_voltage,V,original,0,16.3\r\n',
++    );
++  });
++  it('quotes a comma or quote, leaves unknown values blank, and rejects an invalid signal', () => {
++    expect(
++      analysisCsv('demo,"value"', 2, 0, 'calibrated', [
++        { timeUs: 100000, measured: Number.NaN, predicted: null },
++      ]),
++    ).toContain('"demo,""value""",2,100000,roll_rate,rad/s,calibrated,,\r\n');
++    expect(() => analysisCsv('demo', 1, 4, 'original', [])).toThrow(RangeError);
++  });
++});
+diff --git a/UI/frontend/src/analysisCsv.ts b/UI/frontend/src/analysisCsv.ts
+new file mode 100644
+index 0000000..502883b
+--- /dev/null
++++ b/UI/frontend/src/analysisCsv.ts
+@@ -0,0 +1,37 @@
++export type CsvSample = { timeUs: number; measured: number | null; predicted: number | null };
++
++type Signal = { name: string; unit: string };
++
++const signals: Signal[] = [
++  { name: 'roll_rate', unit: 'rad/s' },
++  { name: 'pitch_rate', unit: 'rad/s' },
++  { name: 'yaw_rate', unit: 'rad/s' },
++  { name: 'pack_voltage', unit: 'V' },
++];
++
++function cell(value: string | number | null) {
++  if (value === null || (typeof value === 'number' && !Number.isFinite(value))) return '';
++  const text = String(value);
++  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
++}
++
++export function analysisCsv(
++  modelId: string,
++  segment: number,
++  signal: number,
++  rule: string,
++  rows: CsvSample[],
++) {
++  if (!signals[signal]) throw new RangeError('Unsupported CSV signal');
++  const { name, unit } = signals[signal];
++  return (
++    [
++      'model_id,segment,time_us,signal,unit,rule,measured,predicted',
++      ...rows.map((row) =>
++        [modelId, segment, row.timeUs, name, unit, rule, row.measured, row.predicted]
++          .map(cell)
++          .join(','),
++      ),
++    ].join('\r\n') + '\r\n'
++  );
++}

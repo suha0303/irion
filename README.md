@@ -2,7 +2,15 @@
 
 ARION은 저장된 PX4 ULog와 ArduPilot BIN, 그리고 PX4에서 보내는 MAVLink UDP를 분석하는 오프라인 데스크톱 앱입니다. CPU에서 비행 중 예측 모델 4종과 비행 후 판정 모델 4종을 실행합니다.
 
-[설치본과 SHA-256](https://github.com/suha0303/irion/releases) · [사용 안내](docs/ai/USER_GUIDE.md) · [개발·배포 안내](UI/README.md) · [기술백서](docs/TECHNICAL_WHITEPAPER.md)
+## 시작하기
+
+| 하려는 일 | 안내 |
+| --- | --- |
+| 앱 설치와 첫 분석 | [설치본과 SHA-256](https://github.com/suha0303/irion/releases) · [첫 분석 실습](docs/TECHNICAL_WHITEPAPER.md#25-첫-분석-실습) · [기능별 사용 안내](docs/ai/USER_GUIDE.md) |
+| 소스 실행과 설치본 빌드 | [개발 환경과 실행](UI/README.md) · [OS별 빌드 절차](docs/ai/DESKTOP_RELEASE.md). Git 클론에는 기본 모델 8종이 포함됩니다. |
+| 기업 인수와 유지보수 | [기술백서](docs/TECHNICAL_WHITEPAPER.md) · [샘플·확장 실습·인수 시험표](docs/ai/enterprise/APPENDICES.md) |
+
+## 주요 기능
 
 | 기능 | 입력과 결과 |
 | --- | --- |
@@ -22,4 +30,4 @@ ARION은 저장된 PX4 ULog와 ArduPilot BIN, 그리고 PX4에서 보내는 MAVL
 | `release-inputs/models/` | 설치본 빌드용 기본 모델 8종, 보정값, 체크섬 |
 | `simulation/`, `Data/generation/` | PX4·Gazebo 시뮬레이션과 학습용 데이터 생성 |
 
-설치한 ARION은 앱 메뉴에서 실행합니다. 개발, 설치본 빌드, 시험 명령은 [개발·배포 안내](UI/README.md)를 따릅니다. 시뮬레이션·데이터 도구를 쓰는 경우는 [수집·정제 안내](docs/data/PORTABLE_SETUP.md)를 참고하세요.
+시뮬레이션과 학습용 데이터 도구는 [수집·정제 안내](docs/data/PORTABLE_SETUP.md)를 참고하세요.
