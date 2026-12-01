@@ -6,7 +6,7 @@ import pytest
 from test_pipeline import battery
 
 from arion.contracts import SourceConfig
-from arion.store_v2 import StoreV2
+from arion.session_store import SessionStore
 
 
 def finished_session(store):
@@ -20,7 +20,7 @@ def finished_session(store):
 
 
 def test_finished_raw_listing_uses_saved_summary(tmp_path, monkeypatch):
-    store = StoreV2(tmp_path)
+    store = SessionStore(tmp_path)
     run = finished_session(store)
     saved = json.loads(
         (tmp_path / "records" / run.run_id / "manifest.json").read_text()
@@ -43,7 +43,7 @@ def test_finished_raw_listing_uses_saved_summary(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("summary", ["missing", "mismatched", "corrupt"])
 def test_legacy_or_invalid_summary_falls_back(tmp_path, summary):
-    store = StoreV2(tmp_path)
+    store = SessionStore(tmp_path)
     run = finished_session(store)
     path = tmp_path / "records" / run.run_id / "manifest.json"
     if summary == "missing":
@@ -61,7 +61,7 @@ def test_legacy_or_invalid_summary_falls_back(tmp_path, summary):
 
 
 def test_active_listing_updates_without_reusing_saved_summary(tmp_path):
-    store = StoreV2(tmp_path)
+    store = SessionStore(tmp_path)
     run = store.create_session(
         SourceConfig(kind="udp", profile_id="arion_cmu_v1")
     )

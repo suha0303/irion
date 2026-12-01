@@ -3,8 +3,6 @@ import { api } from './api';
 
 export function useServerHealth() {
   const [status, setStatus] = useState<'checking' | 'online' | 'offline'>('checking');
-  const [wholeRunOnly, setWholeRunOnly] = useState<boolean>();
-  const [edition, setEdition] = useState<'v0.2' | 'legacy'>();
   const mounted = useRef(false);
   const pending = useRef<Promise<boolean> | null>(null);
   const check = useCallback(() => {
@@ -13,8 +11,6 @@ export function useServerHealth() {
     const timeout = setTimeout(() => controller.abort(), 2500);
     pending.current = api<{
       status: string;
-      whole_run_only?: boolean;
-      edition?: 'v0.2' | 'legacy';
     }>('/health', {
       signal: controller.signal,
     })
@@ -22,10 +18,6 @@ export function useServerHealth() {
         const ok = result.status === 'ok';
         if (mounted.current) {
           setStatus(ok ? 'online' : 'offline');
-          if (ok) {
-            setWholeRunOnly(result.whole_run_only ?? false);
-            setEdition(result.edition ?? 'legacy');
-          }
         }
         return ok;
       })
@@ -53,5 +45,5 @@ export function useServerHealth() {
       window.removeEventListener('focus', onFocus);
     };
   }, [check]);
-  return { status, wholeRunOnly, edition, check };
+  return { status, check };
 }

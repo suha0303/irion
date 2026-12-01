@@ -22,17 +22,17 @@ FLIGHT_MODELS = [
     (model.replace("whole-run-", "inflight-"), label)
     for model, label in WHOLE_MODELS
 ]
-V02_ROLES = ("adaptation", "calibration", "evaluation")
-V02_CANDIDATE_ACTIONS = {"v02_adapt", "v02_candidate_import"}
-V02_JOB_ACTIONS = {
+TRAINING_ROLES = ("adaptation", "calibration", "evaluation")
+CANDIDATE_ACTIONS = {"adapt_models", "import_candidate"}
+ANALYSIS_JOB_ACTIONS = {
     "inspect",
     "timeline",
     "prepare",
     "admit_live",
-    "v02_analyze",
-    "v02_candidate_replay",
-} | V02_CANDIDATE_ACTIONS
-V02_WORKER_ACTIONS = V02_JOB_ACTIONS | {
+    "analyze_logs",
+    "replay_candidate",
+} | CANDIDATE_ACTIONS
+WORKER_ACTIONS = ANALYSIS_JOB_ACTIONS | {
     "profiles",
     "save_profile",
     "whole_live_validate",
@@ -41,16 +41,26 @@ V02_WORKER_ACTIONS = V02_JOB_ACTIONS | {
     "buffered_whole_score",
     "log_monitor",
 }
-V02_API_SECTIONS = {
-    "catalog",
-    "profiles",
-    "logs",
-    "timeline",
-    "prepare",
-    "live-prepared",
-    "jobs",
-    "v02",
-}
+
+
+def read_job(path):
+    """Open stored work records using the current public field names."""
+    row = json.loads(path.read_text(encoding="utf-8"))
+    saved_actions = {
+        "v02_analyze": "analyze_logs",
+        "v02_adapt": "adapt_models",
+        "v02_candidate_import": "import_candidate",
+        "v02_candidate_replay": "replay_candidate",
+    }
+    action = saved_actions.get(row.get("action"))
+    if action:
+        row["action"] = action
+        if row.get("request", {}).get("action"):
+            row["request"]["action"] = action
+    result = row.get("result")
+    if result and "v02" in result:
+        result["flight_analysis"] = result.pop("v02")
+    return row
 
 
 def write(path, value):
@@ -94,30 +104,14 @@ class LocalFlight:
             else None
         )
         self.active = None
-        self.gpu_python = (
-            Path(os.environ["ARION_GPU_PYTHON"])
-            if os.environ.get("ARION_GPU_PYTHON")
-            else self.project / "ai/.local/gpu-runtime/bin/python"
-            if self.project
-            else None
-        )
         self.live_busy = False
-        whole_root = os.getenv("ARION_V02_WHOLE_ROOT") or os.getenv(
-            "ARION_NEW19_WHOLE_ROOT"
-        )
-        self.whole_root = Path(whole_root).resolve() if whole_root else None
-        inflight_root = os.getenv("ARION_V02_INFLIGHT_ROOT") or os.getenv(
-            "ARION_NEW19_INFLIGHT_ROOT"
-        )
-        self.inflight_root = (
-            Path(inflight_root).resolve() if inflight_root else None
-        )
-        self.v02 = bool(self.whole_root or self.inflight_root)
+        model_root = os.getenv("ARION_MODEL_ROOT")
+        self.inflight_root = Path(model_root).resolve() if model_root else None
         self.process = None
         self.task = None
         self.root.mkdir(parents=True, exist_ok=True)
         for p in (self.root / "jobs").glob("*.json"):
-            row = json.loads(p.read_text(encoding="utf-8"))
+            row = read_job(p)
             if row["status"] in {"queued", "running"}:
                 row.update(
                     status="interrupted",
@@ -129,8 +123,8 @@ class LocalFlight:
         return self.python is not None and self.python.is_file()
 
     async def call(self, request, *, job=False):
-        if self.v02 and request["action"] not in V02_WORKER_ACTIONS:
-            raise ValueError("V0.2에서 제공하는 기능이 아닙니다.")
+        if request["action"] not in WORKER_ACTIONS:
+            raise ValueError("이 앱에서 제공하는 기능이 아닙니다.")
         if not self.available():
             raise ValueError(
                 "로컬 AI 환경을 찾지 못했습니다. ARION_AI_ROOT와 ai/.venv를 확인하세요."
@@ -142,16 +136,6 @@ class LocalFlight:
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         python = self.python
-        if request.get("device") == "cuda":
-            if request["action"] not in {"adapt", "tune", "device_info"}:
-                raise ValueError("GPU is available for local training only")
-            if self.gpu_python is None or not self.gpu_python.is_file():
-                raise ValueError(
-                    "GPU 학습 환경이 없습니다. ARION_GPU_PYTHON을 설정하세요."
-                )
-            python = self.gpu_python
-            # A bundled CPU PYTHONHOME would hide the GPU venv's packages.
-            env.pop("PYTHONHOME", None)
         if request["action"] == "tune":
             # The server owns this path; clients cannot choose an executable.
             request = {
@@ -211,11 +195,12 @@ class LocalFlight:
         return self.root / "jobs" / (job_id + ".json")
 
     def create_job(self, request):
-        if self.v02 and request["action"] not in V02_JOB_ACTIONS:
-            raise HTTPException(404, "V0.2에서 제공하는 기능이 아닙니다.")
+        if request["action"] not in ANALYSIS_JOB_ACTIONS:
+            raise HTTPException(404, "이 앱에서 제공하는 기능이 아닙니다.")
         if self.live_busy:
             raise HTTPException(
-                409, "실시간 비행 분석이 끝나면 새 로컬 AI 작업을 시작할 수 있습니다."
+                409,
+                "실시간 비행 분석이 끝나면 새 로컬 AI 작업을 시작할 수 있습니다.",
             )
         if self.active:
             raise HTTPException(
@@ -263,24 +248,24 @@ class LocalFlight:
                 # its finally.
                 if job_id:
                     path = self.job_path(job_id)
-                    row = json.loads(path.read_text(encoding="utf-8"))
+                    row = read_job(path)
                     row.update(status="cancelled", finished_at=time.time())
                     write(path, row)
                     self.active = None
 
-    def v02_catalog(self):
+    def model_catalog(self):
         if (
             not self.available()
             or not self.project
             or not (
-                self.project / "ai/learning/new19/real_adaptation.py"
+                self.project / "ai/learning/flight_models/real_adaptation.py"
             ).is_file()
         ):
             return []
         models = []
         for family, task, root in (
             (FLIGHT_MODELS, "inflight", self.inflight_root),
-            (WHOLE_MODELS, "whole-run", self.whole_root or self.inflight_root),
+            (WHOLE_MODELS, "whole-run", self.inflight_root),
         ):
             if not root:
                 continue
@@ -299,23 +284,28 @@ class LocalFlight:
                     )
         return models
 
-    def v02_candidate(self, row):
+    def candidate_package(self, row):
         """Resolve a completed job to its server-owned candidate artifacts."""
-        entries = row.get("result", {}).get("v02", {}).get("candidates", [])
+        entries = (
+            row.get("result", {})
+            .get("flight_analysis", {})
+            .get("candidates", [])
+        )
         if (
-            row["action"] not in V02_CANDIDATE_ACTIONS
+            row["action"] not in CANDIDATE_ACTIONS
             or row["status"] != "complete"
             or not entries
         ):
-            raise ValueError("완료된 V0.2 파인튜닝 후보를 선택하세요.")
+            raise ValueError("완료된 파인튜닝 후보를 선택하세요.")
         output = Path(row["request"]["output"])
         if (
-            output.parent != self.root / "v02-jobs"
+            output.parent
+            not in {self.root / "analysis-jobs", self.root / "v02-jobs"}
             or not re.fullmatch(r"[a-f0-9]{32}", output.name)
             or output.is_symlink()
         ):
             raise ValueError("후보 모델의 저장 경로를 확인하세요.")
-        known = {model["id"] for model in self.v02_catalog()}
+        known = {model["id"] for model in self.model_catalog()}
         models = {}
         for entry in entries:
             model = entry["model_id"]
@@ -353,11 +343,11 @@ class LocalFlight:
             created_at=row["created_at"],
         )
 
-    def v02_candidate_selection(self, job_id):
+    def candidate_selection(self, job_id):
         if not isinstance(job_id, str):
             raise ValueError("후보 작업 ID를 확인하세요.")
-        row = json.loads(self.job_path(job_id).read_text(encoding="utf-8"))
-        choice = self.v02_candidate(row)
+        row = read_job(self.job_path(job_id))
+        choice = self.candidate_package(row)
         return dict(
             candidate_job=choice["id"],
             candidate_origin=choice["origin"],
@@ -375,27 +365,16 @@ def attach(app, root=None):
             return dict(
                 available=False, models=[], reason="로컬 AI 실행환경 미설치"
             )
-        if service.v02:
-            return dict(
-                available=True,
-                edition="v0.2",
-                mode="px4_whole_run" if service.whole_root else "px4_buffered",
-                models=[
-                    {
-                        key: value
-                        for key, value in model.items()
-                        if key != "root"
-                    }
-                    for model in service.v02_catalog()
-                ],
-                device="cpu",
-            )
-        try:
-            return dict(
-                available=True, **await service.call(dict(action="catalog"))
-            )
-        except (ValueError, asyncio.TimeoutError) as error:
-            raise HTTPException(422, str(error)) from error
+        models = service.model_catalog()
+        return dict(
+            available=bool(models),
+            models=[
+                {key: value for key, value in model.items() if key != "root"}
+                for model in models
+            ],
+            device="cpu",
+            reason=None if models else "비행 모델 경로를 확인하세요.",
+        )
 
     @app.get("/api/local-ai/profiles")
     async def profiles():
@@ -405,13 +384,6 @@ def attach(app, root=None):
             )
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
-
-    @app.get("/api/local-ai/gpu")
-    async def gpu():
-        try:
-            return await service.call(dict(action="device_info", device="cuda"))
-        except (ValueError, OSError, asyncio.TimeoutError) as error:
-            return dict(device="cuda", available=False, reason=str(error))
 
     @app.post("/api/local-ai/profiles")
     async def save_profile(profile: dict):
@@ -463,9 +435,7 @@ def attach(app, root=None):
 
     def completed(job_id, action):
         try:
-            row = json.loads(
-                service.job_path(job_id).read_text(encoding="utf-8")
-            )
+            row = read_job(service.job_path(job_id))
         except (OSError, ValueError) as error:
             raise HTTPException(422, "작업 기록을 찾을 수 없습니다.") from error
         if row["action"] != action or row["status"] != "complete":
@@ -617,11 +587,11 @@ def attach(app, root=None):
         except (KeyError, ValueError) as error:
             raise HTTPException(422, str(error)) from error
 
-    def v02_selection(request):
-        available = {row["id"]: row["root"] for row in service.v02_catalog()}
+    def model_selection(request):
+        available = {row["id"]: row["root"] for row in service.model_catalog()}
         models = request.get("models")
-        if not service.v02:
-            raise HTTPException(404, "V0.2 앱에서 실행하세요.")
+        if not service.inflight_root:
+            raise HTTPException(404, "앱에서 실행하세요.")
         if (
             not isinstance(models, list)
             or not models
@@ -631,24 +601,22 @@ def attach(app, root=None):
             )
             or len(set(models)) != len(models)
         ):
-            raise HTTPException(422, "사용 가능한 V0.2 모델을 선택하세요.")
+            raise HTTPException(422, "사용 가능한 모델을 선택하세요.")
         return dict(
             models=models,
             model_roots={model: available[model] for model in models},
-            output=str(service.root / "v02-jobs" / uuid.uuid4().hex),
+            output=str(service.root / "analysis-jobs" / uuid.uuid4().hex),
         )
 
-    @app.post("/api/local-ai/v02/analyze")
-    async def v02_analyze(request: dict):
+    @app.post("/api/local-ai/flight-models/analyze")
+    async def analyze_logs(request: dict):
         selected = {}
         if request.get("candidate_job"):
             try:
-                selected = service.v02_candidate_selection(
-                    request["candidate_job"]
-                )
+                selected = service.candidate_selection(request["candidate_job"])
             except (KeyError, ValueError, OSError) as error:
                 raise HTTPException(422, str(error)) from error
-        options = v02_selection(
+        options = model_selection(
             {"models": list(selected["candidate_models"])}
             if selected
             else request
@@ -659,7 +627,7 @@ def attach(app, root=None):
         source = completed(job_id, "prepare")
         return service.create_job(
             dict(
-                action="v02_analyze",
+                action="analyze_logs",
                 manifest=source["result"]["manifest"],
                 path=source["request"].get("path"),
                 **options,
@@ -667,18 +635,18 @@ def attach(app, root=None):
             )
         )
 
-    @app.get("/api/local-ai/v02/candidates")
-    async def v02_candidates():
+    @app.get("/api/local-ai/flight-models/candidates")
+    async def list_candidates():
         rows = []
         for path in (service.root / "jobs").glob("*.json"):
-            job = json.loads(path.read_text(encoding="utf-8"))
+            job = read_job(path)
             if (
-                job["action"] not in V02_CANDIDATE_ACTIONS
+                job["action"] not in CANDIDATE_ACTIONS
                 or job["status"] != "complete"
             ):
                 continue
             try:
-                choice = service.v02_candidate(job)
+                choice = service.candidate_package(job)
             except (KeyError, ValueError, OSError):
                 continue
             choice.pop("paths")
@@ -691,15 +659,15 @@ def attach(app, root=None):
             }
         )
 
-    @app.post("/api/local-ai/v02/adapt")
-    async def v02_adapt(request: dict):
-        options = v02_selection(request)
+    @app.post("/api/local-ai/flight-models/adapt")
+    async def adapt_models(request: dict):
+        options = model_selection(request)
         logs = request.get("logs")
-        if not isinstance(logs, dict) or set(logs) != set(V02_ROLES):
+        if not isinstance(logs, dict) or set(logs) != set(TRAINING_ROLES):
             raise HTTPException(422, "학습·보정·평가 자료를 각각 선택하세요.")
         ids, sources, days = set(), {}, {}
         selected = {}
-        for role in V02_ROLES:
+        for role in TRAINING_ROLES:
             if not isinstance(logs[role], list) or not logs[role]:
                 raise HTTPException(
                     422, "학습·보정·평가 자료를 각각 선택하세요."
@@ -751,87 +719,38 @@ def attach(app, root=None):
                     dict(manifest=result["manifest"], date=day)
                 )
         return service.create_job(
-            dict(action="v02_adapt", logs=selected, **options)
+            dict(action="adapt_models", logs=selected, **options)
         )
 
-    @app.get("/api/local-ai/v02/jobs/{job_id}/graphs/{model_id}/{index}")
-    async def v02_graph(job_id: str, model_id: str, index: int):
+    @app.get(
+        "/api/local-ai/flight-models/jobs/{job_id}/graphs/{model_id}/{index}"
+    )
+    async def prediction_graph(job_id: str, model_id: str, index: int):
         if (
-            not service.v02
+            not service.inflight_root
             or model_id not in dict(FLIGHT_MODELS + WHOLE_MODELS)
             or index < 0
         ):
             raise HTTPException(404, "그래프를 찾을 수 없습니다.")
         try:
-            row = json.loads(
-                service.job_path(job_id).read_text(encoding="utf-8")
-            )
+            row = read_job(service.job_path(job_id))
         except (OSError, ValueError) as error:
             raise HTTPException(404, "그래프를 찾을 수 없습니다.") from error
         if row["status"] != "complete" or row["action"] not in {
-            "v02_analyze",
-            "v02_adapt",
+            "analyze_logs",
+            "adapt_models",
         }:
             raise HTTPException(404, "그래프를 찾을 수 없습니다.")
-        key = "analyses" if row["action"] == "v02_analyze" else "candidates"
+        key = "analyses" if row["action"] == "analyze_logs" else "candidates"
         if not any(
             model["model_id"] == model_id and index < len(model["evaluation"])
-            for model in row["result"]["v02"][key]
+            for model in row["result"]["flight_analysis"][key]
         ):
             raise HTTPException(404, "그래프를 찾을 수 없습니다.")
         path = Path(row["request"]["output"]) / model_id / f"{index}.json"
         if not path.is_file():
             raise HTTPException(404, "그래프 파일을 찾을 수 없습니다.")
         return FileResponse(path, media_type="application/json")
-
-    @app.get("/api/local-ai/calibrations")
-    async def calibrations():
-        try:
-            return await service.call(
-                dict(action="calibration_list", data_root=str(service.root))
-            )
-        except (ValueError, OSError) as error:
-            raise HTTPException(422, str(error)) from error
-
-    @app.post("/api/local-ai/calibrations")
-    async def fit_calibration(request: dict):
-        try:
-            ids = request["prepared_jobs"]
-            if not isinstance(ids, list) or not 2 <= len(ids) <= 20:
-                raise ValueError("보정 전용 정상 비행 2~20개를 선택하세요.")
-            manifests = [
-                completed(i, "prepare")["result"]["manifest"] for i in ids
-            ]
-            references = request.get("reference_jobs", [])
-            if not isinstance(references, list) or len(references) > 20:
-                raise ValueError("정상 기준용 비행은 최대 20개입니다.")
-            return service.create_job(
-                dict(
-                    action="calibration_fit",
-                    data_root=str(service.root),
-                    model_id=request["model_id"],
-                    manifests=manifests,
-                    normal_references=[
-                        completed(i, "prepare")["result"]["manifest"]
-                        for i in references
-                    ],
-                    quantile=request.get("quantile", 0.99),
-                    use_active=request.get("use_active") is True,
-                )
-            )
-        except (KeyError, ValueError) as error:
-            raise HTTPException(422, str(error)) from error
-
-    @app.post("/api/local-ai/calibrations/select")
-    async def select_calibration(request: dict):
-        return service.create_job(
-            dict(
-                action="calibration_select",
-                data_root=str(service.root),
-                id=request.get("id", ""),
-                enabled=request.get("enabled") is True,
-            )
-        )
 
     @app.post("/api/local-ai/live-prepared")
     async def admit_live(request: dict):
@@ -866,399 +785,25 @@ def attach(app, root=None):
         except (KeyError, ValueError, OSError) as error:
             raise HTTPException(422, str(error)) from error
 
-    @app.post("/api/local-ai/analyze")
-    async def analyze(request: dict):
-        try:
-            ids = (
-                request["prepared_jobs"]
-                if "prepared_jobs" in request
-                else [request["prepared_job"]]
-            )
-            if (
-                not isinstance(ids, list)
-                or not 1 <= len(ids) <= 64
-                or any(not isinstance(i, str) for i in ids)
-                or len(set(ids)) != len(ids)
-            ):
-                raise ValueError("서로 다른 준비 구간 1~64개를 선택하세요.")
-            prepared = [completed(i, "prepare") for i in ids]
-            models = request["models"]
-            if (
-                not isinstance(models, list)
-                or not 1 <= len(models) <= 2
-                or any(not isinstance(m, str) for m in models)
-            ):
-                raise ValueError("Select one or two models")
-            return service.create_job(
-                dict(
-                    action="analyze",
-                    manifests=[p["result"]["manifest"] for p in prepared],
-                    models=models,
-                    use_active=request.get("use_active") is True,
-                    data_root=str(service.root),
-                )
-            )
-        except (KeyError, ValueError) as error:
-            raise HTTPException(422, str(error)) from error
-
-    @app.post("/api/local-ai/adapt")
-    async def adapt(request: dict):
-        try:
-            train_ids, dev_ids = (
-                request["adaptation_jobs"],
-                request["development_jobs"],
-            )
-            if (
-                not isinstance(train_ids, list)
-                or not isinstance(dev_ids, list)
-                or not 1 <= len(train_ids) <= 3
-                or len(dev_ids) > 20
-            ):
-                raise ValueError(
-                    (
-                        "Use 1..3 adaptation flights and at most 20 "
-                        "development flight"
-                    )
-                )
-            train = [
-                completed(i, "prepare")["result"]["manifest"] for i in train_ids
-            ]
-            dev = [
-                completed(i, "prepare")["result"]["manifest"] for i in dev_ids
-            ]
-            return service.create_job(
-                dict(
-                    action="adapt",
-                    model_id=request["model_id"],
-                    adaptation=train,
-                    development=dev,
-                    epochs=request.get("epochs", 5),
-                    device=request.get("device", "cpu"),
-                    strategy=request.get("strategy", "head"),
-                    time_limit_seconds=request.get("time_limit_seconds", 1800),
-                    output=str(service.root / "adapted" / uuid.uuid4().hex),
-                )
-            )
-        except (KeyError, ValueError) as error:
-            raise HTTPException(422, str(error)) from error
-
-    @app.post("/api/local-ai/normal-plan")
-    async def normal_plan(request: dict):
-        try:
-            ids = request["prepared_jobs"]
-            if (
-                not isinstance(ids, list)
-                or not 1 <= len(ids) <= 50
-                or len(set(ids)) != len(ids)
-            ):
-                raise ValueError("정상 확인 비행 1~50개를 선택하세요.")
-            return service.create_job(
-                dict(
-                    action="normal_plan",
-                    manifests=[
-                        completed(i, "prepare")["result"]["manifest"]
-                        for i in ids
-                    ],
-                    output=str(
-                        service.root / "normal-plans" / uuid.uuid4().hex
-                    ),
-                )
-            )
-        except (KeyError, ValueError, TypeError) as error:
-            raise HTTPException(422, str(error)) from error
-
-    @app.post("/api/local-ai/tune")
-    async def tune_pair(request: dict):
-        try:
-            manifests = {}
-            for key in (
-                "adaptation",
-                "development",
-                "calibrations",
-                "evaluations",
-            ):
-                ids = request.get(key + "_jobs", [])
-                if (
-                    not isinstance(ids, list)
-                    or len(ids) > 20
-                    or len(set(ids)) != len(ids)
-                ):
-                    raise ValueError("서로 다른 준비 비행을 선택하세요.")
-                manifests[key] = [
-                    completed(i, "prepare")["result"]["manifest"] for i in ids
-                ]
-            if request.get("normal_plan_job"):
-                plan = completed(request["normal_plan_job"], "normal_plan")[
-                    "result"
-                ]
-                for key, role in [
-                    ("adaptation", "adaptation"),
-                    ("development", "development"),
-                    ("calibrations", "calibration"),
-                    ("evaluations", "evaluation"),
-                ]:
-                    selected = [
-                        r["manifest"]
-                        for r in plan["flights"]
-                        if r["role"] == role
-                    ]
-                    manifests[key] = selected + (
-                        manifests[key] if key == "evaluations" else []
-                    )
-            return service.create_job(
-                dict(
-                    action="tune",
-                    models=request["models"],
-                    **manifests,
-                    device=request.get("device", "cuda"),
-                    epochs=request.get("epochs", 30),
-                    budget_seconds=request.get("budget_seconds", 3600),
-                    events=request.get("events", {}),
-                    data_root=str(service.root),
-                    output=str(service.root / "tuning" / uuid.uuid4().hex),
-                )
-            )
-        except (KeyError, TypeError, ValueError) as error:
-            raise HTTPException(422, str(error)) from error
-
-    @app.post("/api/local-ai/tune/{job_id}/select/{model_index}")
-    async def select_tuned(job_id: str, model_index: int):
-        try:
-            pair = completed(job_id, "tune")["result"]
-            if not 0 <= model_index < len(pair["tuned_models"]):
-                raise ValueError("모델 결과를 선택하세요.")
-            row = pair["tuned_models"][model_index]
-            if (
-                row.get("review_status") != "passed"
-                or not pair["within_budget"]
-            ):
-                raise ValueError(
-                    "시간 예산과 정상·이상 퇴행 검증을 통과해야 선택할 수 있습니다."
-                )
-            evidence = (
-                dict(
-                    comparison_file=row["review_file"],
-                    comparison_sha256=row["review_sha256"],
-                )
-                if row.get("review_file")
-                else dict(comparison=row["review"])
-            )
-            return service.create_job(
-                dict(
-                    action="tune_select",
-                    data_root=str(service.root),
-                    model_id=row["registered"]["id"],
-                    **evidence,
-                )
-            )
-        except (KeyError, ValueError) as error:
-            raise HTTPException(422, str(error)) from error
-
-    @app.post("/api/local-ai/compare")
-    async def compare(request: dict):
-        try:
-            fitted = completed(request["adapted_job"], "adapt")
-            prepared = completed(request["prepared_job"], "prepare")
-            return service.create_job(
-                dict(
-                    action="compare",
-                    adapted=fitted["result"]["output"],
-                    manifest=prepared["result"]["manifest"],
-                )
-            )
-        except (KeyError, ValueError) as error:
-            raise HTTPException(422, str(error)) from error
-
-    @app.post("/api/local-ai/jobs/{job_id}/resume")
-    async def resume(job_id: str):
-        try:
-            previous = json.loads(
-                service.job_path(job_id).read_text(encoding="utf-8")
-            )
-            if previous["action"] not in {"adapt", "tune"} or previous[
-                "status"
-            ] not in {
-                "cancelled",
-                "interrupted",
-                "failed",
-            }:
-                raise ValueError("Only interrupted adaptation jobs may resume")
-            request = previous["request"]
-            folder = Path(request["output"])
-            checkpoint = (
-                (folder / "checkpoint.json").is_file()
-                if previous["action"] == "adapt"
-                else any(folder.glob("*/checkpoint.json"))
-            )
-            if not checkpoint:
-                raise ValueError("No completed epoch checkpoint to resume")
-            return service.create_job(
-                {
-                    **request,
-                    "resume": request["output"],
-                    "output": str(
-                        service.root
-                        / (
-                            "tuning"
-                            if previous["action"] == "tune"
-                            else "adapted"
-                        )
-                        / uuid.uuid4().hex
-                    ),
-                }
-            )
-        except (OSError, KeyError, ValueError) as error:
-            raise HTTPException(422, str(error)) from error
-
-    @app.get("/api/local-ai/models")
-    async def models():
-        try:
-            return await service.call(
-                dict(action="model_list", data_root=str(service.root))
-            )
-        except (ValueError, OSError) as error:
-            raise HTTPException(422, str(error)) from error
-
-    @app.post("/api/local-ai/models/register")
-    async def register_model(request: dict):
-        fitted = completed(request.get("adapted_job", ""), "adapt")
-        return service.create_job(
-            dict(
-                action="model_register",
-                data_root=str(service.root),
-                source=fitted["result"]["output"],
-            )
-        )
-
-    @app.post("/api/local-ai/models/import")
-    async def import_model(file: UploadFile = File(...)):
-        if service.active:
-            raise HTTPException(409, "현재 작업 완료 후 가져오세요.")
-        folder = service.root / "model-imports"
-        folder.mkdir(exist_ok=True)
-        path = folder / (uuid.uuid4().hex + ".zip")
-        size = 0
-        try:
-            with path.open("xb") as stream:
-                while chunk := await file.read(1 << 20):
-                    size += len(chunk)
-                    if size > 64 * 1024 * 1024:
-                        raise HTTPException(
-                            413, "모델 파일은 64 MiB 이하여야 합니다."
-                        )
-                    stream.write(chunk)
-            return service.create_job(
-                dict(
-                    action="model_import",
-                    data_root=str(service.root),
-                    source=str(path),
-                )
-            )
-        except Exception:
-            path.unlink(missing_ok=True)
-            raise
-        finally:
-            await file.close()
-
-    def registered_path(model_id):
-        if not re.fullmatch(r"[a-f0-9]{64}", model_id):
-            raise HTTPException(422, "잘못된 모델 ID")
-        return service.root / "models" / model_id
-
-    @app.post("/api/local-ai/models/{model_id}/export")
-    async def export_model(model_id: str):
-        registered_path(model_id)
-        folder = service.root / "model-exports"
-        folder.mkdir(exist_ok=True)
-        return service.create_job(
-            dict(
-                action="model_export",
-                data_root=str(service.root),
-                model_id=model_id,
-                output=str(folder / (uuid.uuid4().hex + ".zip")),
-            )
-        )
-
-    @app.get("/api/local-ai/model-exports/{job_id}")
-    async def download_model(job_id: str):
-        job = completed(job_id, "model_export")
-        path = Path(job["result"]["path"])
-        if path.parent != service.root / "model-exports":
-            raise HTTPException(422, "잘못된 내보내기 경로")
-        return FileResponse(
-            path,
-            filename="drone-model-" + job["result"]["model_id"][:12] + ".zip",
-            media_type="application/zip",
-        )
-
-    @app.post("/api/local-ai/models/{model_id}/compare")
-    async def compare_registered(model_id: str, request: dict):
-        prepared = completed(request.get("prepared_job", ""), "prepare")
-        return service.create_job(
-            dict(
-                action="compare",
-                adapted=str(registered_path(model_id)),
-                manifest=prepared["result"]["manifest"],
-            )
-        )
-
-    @app.post("/api/local-ai/models/{model_id}/select")
-    async def select_model(model_id: str, request: dict):
-        registered_path(model_id)
-        comparison = completed(request.get("comparison_job", ""), "compare")
-        return service.create_job(
-            dict(
-                action="model_select",
-                data_root=str(service.root),
-                model_id=model_id,
-                comparison_file=str(service.job_path(comparison["id"])),
-                comparison_sha256=hashlib.sha256(
-                    service.job_path(comparison["id"]).read_bytes()
-                ).hexdigest(),
-                comparison_is_job=True,
-            )
-        )
-
-    @app.post("/api/local-ai/models/rollback")
-    async def rollback_model(request: dict):
-        return service.create_job(
-            dict(
-                action="model_rollback",
-                data_root=str(service.root),
-                event_id=request.get("event_id", ""),
-            )
-        )
-
     @app.get("/api/local-ai/jobs")
     async def jobs():
+        rows = [read_job(p) for p in (service.root / "jobs").glob("*.json")]
         rows = [
-            json.loads(p.read_text(encoding="utf-8"))
-            for p in (service.root / "jobs").glob("*.json")
-        ]
-        rows = [
-            row
-            for row in rows
-            if (
-                row["action"] in V02_JOB_ACTIONS
-                if service.v02
-                else row["action"]
-                not in {"v02_analyze", "v02_candidate_replay"}
-                | V02_CANDIDATE_ACTIONS
-            )
+            row for row in rows if row.get("action") in ANALYSIS_JOB_ACTIONS
         ]
         for row in rows:
             if row["status"] == "running" and row["action"] in {
-                "adapt",
-                "tune",
-                "v02_analyze",
-                "v02_adapt",
+                "analyze_logs",
+                "adapt_models",
             }:
                 p = Path(row["request"]["output"]) / "progress.json"
                 if p.is_file():
                     row["progress"] = json.loads(p.read_text(encoding="utf-8"))
         return JSONResponse(
             {
-                "jobs": sorted(rows, key=lambda r: r["created_at"], reverse=True),
+                "jobs": sorted(
+                    rows, key=lambda r: r["created_at"], reverse=True
+                ),
                 "live_busy": service.live_busy,
             }
         )
@@ -1268,19 +813,6 @@ def attach(app, root=None):
         if job_id != service.active:
             raise HTTPException(409, "실행 중인 작업이 아닙니다.")
         await service.close()
-        return json.loads(service.job_path(job_id).read_text(encoding="utf-8"))
+        return read_job(service.job_path(job_id))
 
-    # The two editions may share raw input/prepare contracts. Their model routes
-    # and job results are exposed only by the edition that owns them.
-    prefix = "/api/local-ai/"
-    app.router.routes[:] = [
-        route
-        for route in app.router.routes
-        if not route.path.startswith(prefix)
-        or (
-            route.path.removeprefix(prefix).split("/", 1)[0] in V02_API_SECTIONS
-            if service.v02
-            else not route.path.startswith(prefix + "v02/")
-        )
-    ]
     return service

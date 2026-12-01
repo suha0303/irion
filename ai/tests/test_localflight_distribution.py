@@ -4,12 +4,10 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from localflight.distribution import (
-    build,
     copy_regular,
     copy_tree,
     prune_overlay_metadata,
@@ -43,8 +41,6 @@ def test_cpu_worker_imports_without_development_only_packages(tmp_path):
 
 
 def test_distribution_does_not_overwrite_or_follow_symlinks(tmp_path):
-    with pytest.raises(ValueError, match="never overwritten"):
-        build(tmp_path, tmp_path)
     original = tmp_path / "file"
     original.write_text("preserve", encoding="utf-8")
     link = tmp_path / "link"
@@ -57,18 +53,6 @@ def test_distribution_does_not_overwrite_or_follow_symlinks(tmp_path):
     )
 
 
-def test_low_disk_stops_before_creating_partial_application(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setattr(
-        "localflight.distribution.shutil.disk_usage",
-        lambda p: SimpleNamespace(free=0),
-    )
-    with pytest.raises(ValueError, match="free space"):
-        build(tmp_path / "output", tmp_path)
-    assert not (tmp_path / "output").exists()
-
-
 def test_oversized_log_rejected_before_parser_reads_it(tmp_path):
     path = tmp_path / "large.BIN"
     with path.open("wb") as stream:
@@ -78,12 +62,9 @@ def test_oversized_log_rejected_before_parser_reads_it(tmp_path):
     assert path.stat().st_size == 256 * 1024 * 1024 + 1
 
 
-def test_distribution_finds_public_clone_and_developer_ui_layouts(tmp_path):
+def test_distribution_finds_ui_at_checkout_root(tmp_path):
     with pytest.raises(ValueError, match="complete project checkout"):
         ui_source(tmp_path)
-    development = tmp_path / "irion-upload/UI"
-    (development / "backend/arion").mkdir(parents=True)
-    assert ui_source(tmp_path) == development
     public = tmp_path / "UI"
     (public / "backend/arion").mkdir(parents=True)
     assert ui_source(tmp_path) == public

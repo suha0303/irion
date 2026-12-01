@@ -153,7 +153,7 @@ def analyze(client, fixture):
         except ConnectError:
             return None
 
-    assert wait_for(health, 12)["edition"] == "v0.2"
+    assert wait_for(health, 12)["model_count"] == 8
     models = [model["id"] for model in get("/local-ai/catalog")["models"]]
     assert len(models) == 8
     with fixture.open("rb") as stream:
@@ -194,16 +194,17 @@ def analyze(client, fixture):
     )
     result = done(
         post(
-            "/local-ai/v02/analyze", {"prepared_job": prepared["id"], "models": models}
+            "/local-ai/flight-models/analyze",
+            {"prepared_job": prepared["id"], "models": models},
         )
     )
-    model_result = result["result"]["v02"]
+    model_result = result["result"]["flight_analysis"]
     assert not model_result["failures"] and len(model_result["analyses"]) == 8
     assert all(
         model["evaluation"][0]["scored_frames"] > 0
         for model in model_result["analyses"]
     )
-    graph = get(f"/local-ai/v02/jobs/{result['id']}/graphs/{models[0]}/0")
+    graph = get(f"/local-ai/flight-models/jobs/{result['id']}/graphs/{models[0]}/0")
     assert graph["segments"][0]["time_us"]
 
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
@@ -232,11 +233,38 @@ def analyze(client, fixture):
             return True if path.exists() and HEARTBEAT in path.read_bytes() else None
 
         wait_for(receive, 10)
+    live_path = f"/sessions/{session['run_id']}/local-ai"
+    running = post(
+        live_path,
+        {
+            "profile_version": profile["version"],
+            "scope": "simulation_test",
+            "source_system": 1,
+            "source_component": 1,
+            "imu_id": 0,
+        },
+    )
+    assert len(running["forecast_models"]) == 4
     finished = post(f"/sessions/{session['run_id']}/finish", {})
     assert finished["storage"] == "udp-wire/1"
     assert finished["input_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def worker_finished():
+        state = get(live_path)
+        if state["status"] == "error":
+            raise RuntimeError(state.get("message", "Live worker failed"))
+        return state if state["status"] == "finished" else None
+
+    live_result = wait_for(worker_finished, 20)
+    assert len(live_result["whole_run_models"]) == 4
+    assert live_result["whole_status"] == "complete"
+    postflight = live_result["whole_summary"]
+    assert postflight["valid_frames"] == 0
+    assert len(postflight["models"]) == 4
+    assert all(model["alarm"] is None for model in postflight["models"])
     return {
         "models": len(models),
+        "live_worker_finished": True,
         "frames": model_result["coverage"]["retained_frames"],
         "udp_original": True,
     }
@@ -251,7 +279,7 @@ def run(core, output):
     )
     offline = verify_egress_block()
     runtime = core / "runtime"
-    backend = core / "irion-upload/UI/backend"
+    backend = core / "UI/backend"
     data = output / "data"
     env = dict(
         os.environ,
@@ -262,7 +290,7 @@ def run(core, output):
         ARION_AI_ROOT=str(core),
         ARION_AI_PYTHON=sys.executable,
         ARION_DATA_DIR=str(data),
-        ARION_V02_INFLIGHT_ROOT=str(core / "models/v02"),
+        ARION_MODEL_ROOT=str(core / "models"),
         OMP_NUM_THREADS="1",
         OPENBLAS_NUM_THREADS="1",
     )

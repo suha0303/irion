@@ -14,7 +14,7 @@ import { detectionKey, numeric, statusLabel, targetLabel, timeLabel } from './ty
 import { TimeChart, motorColors } from './Charts';
 import { ArchivePanel } from './ArchivePanel';
 import type { LocalState } from './useLocalAI';
-import { modelLabel } from './V02ModelSelection';
+import { modelLabel } from './ModelSelection';
 
 export function EventList({
   events,

@@ -10,7 +10,7 @@ import pytest
 from pymavlink.dialects.v20 import common
 
 from arion.contracts import SourceConfig
-from arion.store_v2 import StoreV2
+from arion.session_store import SessionStore
 from arion.streaming import LiveSources
 
 
@@ -21,7 +21,7 @@ def test_interval_protocol_ack_readback_observation_and_disconnect(
     tmp_path, transport, startup_delay
 ):
     async def check():
-        store = StoreV2(tmp_path)
+        store = SessionStore(tmp_path)
         sources = LiveSources(store)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             probe.bind(("127.0.0.1", 0))
@@ -163,7 +163,7 @@ def test_timeout_does_not_advance_to_ambiguous_next_command(
     monkeypatch.setattr(MessageRates, "RESPONSE_TIMEOUT", 0.03)
 
     async def check():
-        store = StoreV2(tmp_path)
+        store = SessionStore(tmp_path)
         sources = LiveSources(store)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             probe.bind(("127.0.0.1", 0))

@@ -301,7 +301,7 @@
 .local-flight-grid[data-page='profile'],
 .local-flight-grid[data-page='models'],
 .local-flight-grid[data-page='results'],
-.local-flight-grid[data-page='v02'] {
+.local-flight-grid[data-page='aircraft'] {
   grid-template-columns: minmax(0, 1fr);
 }
 .local-flight-grid[data-page='profile'] {
@@ -315,46 +315,46 @@
 .local-flight-grid[data-page='training'] > .local-calibration-section {
   grid-column: 2;
 }
-.v02-flight-result {
+.model-flight-result {
   margin: 16px 0;
   padding: 14px;
   border: 1px solid #d6e0eb;
   border-radius: 10px;
 }
-.v02-role-grid {
+.model-role-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
   gap: 14px;
   margin-top: 22px;
 }
-.v02-role-grid fieldset {
+.model-role-grid fieldset {
   min-width: 0;
   padding: 12px;
   border: 1px solid #d6e0eb;
   border-radius: 10px;
 }
-.v02-role-grid legend {
+.model-role-grid legend {
   padding: 0 4px;
   font-weight: 700;
 }
-.v02-log-choice {
+.model-log-choice {
   overflow-wrap: anywhere;
   padding: 8px 0;
 }
-.v02-result-table {
+.model-result-table {
   overflow-x: auto;
 }
-.v02-result-table table {
+.model-result-table table {
   width: 100%;
   margin-bottom: 12px;
   border-collapse: collapse;
   text-align: left;
 }
-.v02-result-table :is(caption, th, td) {
+.model-result-table :is(caption, th, td) {
   padding: 8px;
   text-align: left;
 }
-.v02-result-table :is(th, td) {
+.model-result-table :is(th, td) {
   border-bottom: 1px solid #d6e0eb;
   white-space: nowrap;
 }

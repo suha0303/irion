@@ -126,33 +126,33 @@ def execute(request):
 
         return validate(request)
     if action == "new19_adapt":
-        from learning.new19.real_adaptation import run
+        from learning.flight_models.real_adaptation import run
 
         return dict(new19_candidate=run(request))
-    if action in {"v02_analyze", "v02_adapt"}:
-        from learning.new19.real_adaptation import execute_v02
+    if action in {"analyze_logs", "adapt_models"}:
+        from learning.flight_models.real_adaptation import execute_analysis
 
-        return dict(v02=execute_v02(request))
+        return dict(flight_analysis=execute_analysis(request))
     if action == "buffered_live_validate":
-        from learning.new19.app_live import validate
+        from learning.flight_models.app_live import validate
 
         return validate(request)
     if action == "whole_live_validate":
-        from learning.new19.app_whole import validate
+        from learning.flight_models.app_whole import validate
 
         return validate(request)
     if action == "buffered_live_replay":
-        from learning.new19.app_live import compare_replay
+        from learning.flight_models.app_live import compare_replay
 
         return compare_replay(request["output"])
-    if action == "v02_candidate_replay":
-        from learning.new19.app_live import replay_candidate
+    if action == "replay_candidate":
+        from learning.flight_models.app_live import replay_candidate
 
         return replay_candidate(request)
     if action == "buffered_whole_score":
         import torch
 
-        from learning.new19.app_whole import score_buffered
+        from learning.flight_models.app_whole import score_buffered
 
         torch.set_num_threads(1)
         return score_buffered(

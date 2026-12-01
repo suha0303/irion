@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from test_pipeline import long_records
-from test_streaming_v2 import stream_event
+from test_streaming import stream_event
 
 import arion.npz_archive as archive_module
 from arion.ai import fixture_events
@@ -22,7 +22,7 @@ from arion.file_io import hash_file
 from arion.main import create_app
 from arion.npz_archive import export_npz, load_npz
 from arion.npz_replay import NpzReplay
-from arion.store_v2 import StoreV2
+from arion.session_store import SessionStore
 
 
 def create_processed(store, period=100):
@@ -98,7 +98,7 @@ def processed(run, sequence=1, ms=0, epoch=0):
 
 
 def test_shared_canonical_values_nan_zero_age_and_replay(tmp_path):
-    store = StoreV2(tmp_path)
+    store = SessionStore(tmp_path)
     run = create_processed(store)
     p = processed(run)
     run.append_normalized(p)
@@ -143,7 +143,7 @@ def test_shared_canonical_values_nan_zero_age_and_replay(tmp_path):
 
 @pytest.mark.parametrize("period", [50, 100, 200])
 def test_period_epoch_and_sixty_second_chunks(tmp_path, period):
-    store = StoreV2(tmp_path)
+    store = SessionStore(tmp_path)
     run = create_processed(store, period)
     for i in range(60_000 // period + 1):
         run.append_normalized(processed(run, i + 1, i * period))
@@ -166,7 +166,7 @@ def test_period_epoch_and_sixty_second_chunks(tmp_path, period):
 
 
 def test_immutable_contract_missing_and_unit_mismatch(tmp_path):
-    store = StoreV2(tmp_path)
+    store = SessionStore(tmp_path)
     run = create_processed(store)
     for key, value in [
         ("profile_id", "other"),
@@ -187,7 +187,7 @@ def test_immutable_contract_missing_and_unit_mismatch(tmp_path):
 
 
 def test_gap_invalidates_pose_and_segment_boundaries(tmp_path):
-    store = StoreV2(tmp_path)
+    store = SessionStore(tmp_path)
     run = create_processed(store)
     run.append_normalized(processed(run))
     run.append_normalized(processed(run, 3, 2500))
@@ -201,7 +201,7 @@ def test_gap_invalidates_pose_and_segment_boundaries(tmp_path):
 def test_failed_chunk_retries_from_journal_and_recovery_preserves_partial_tail(
     tmp_path, monkeypatch
 ):
-    store = StoreV2(tmp_path)
+    store = SessionStore(tmp_path)
     run = create_processed(store)
     original = archive_module.atomic_npz
     monkeypatch.setattr(
@@ -228,7 +228,7 @@ def test_failed_chunk_retries_from_journal_and_recovery_preserves_partial_tail(
     with run.path.open("ab") as f:
         f.write(b'{"partial":')
     before = run.path.read_bytes()
-    recovered = StoreV2(tmp_path)
+    recovered = SessionStore(tmp_path)
     replay = recovered.get(run.run_id)
     assert (
         replay.accepted == 2
@@ -245,7 +245,7 @@ def test_failed_chunk_retries_from_journal_and_recovery_preserves_partial_tail(
 
 
 def test_export_equal_to_chunks_and_independent_npz_import(tmp_path):
-    store = StoreV2(tmp_path)
+    store = SessionStore(tmp_path)
     run = create_processed(store)
     for i in range(4):
         run.append_normalized(processed(run, i + 1, i * 100))
@@ -269,7 +269,7 @@ def test_export_equal_to_chunks_and_independent_npz_import(tmp_path):
 
 
 def test_physical_training_npz_import_no_fake_pose_or_model_readiness(tmp_path):
-    store = StoreV2(tmp_path)
+    store = SessionStore(tmp_path)
     buffer = io.BytesIO()
     meta = {
         "normalization": "identity_not_model_ready",
@@ -328,7 +328,7 @@ def test_sqlite_one_time_read_only_migration_and_provider_identity(tmp_path):
         )
         db.execute("INSERT INTO detections VALUES(?)", (json.dumps(event),))
     before = database.read_bytes()
-    store = StoreV2(tmp_path)
+    store = SessionStore(tmp_path)
     assert (
         store.get(run_id=run_id).sha256 == sha
         and raw_path.read_bytes() == raw
@@ -337,7 +337,7 @@ def test_sqlite_one_time_read_only_migration_and_provider_identity(tmp_path):
     assert store.analysis(run_id)[0]["provider_id"] == "legacy"
     assert (tmp_path / "backups" / "before-file-storage.sqlite3").exists()
     marker = (tmp_path / "backups" / "file-migration.json").read_bytes()
-    StoreV2(tmp_path)
+    SessionStore(tmp_path)
     assert (tmp_path / "backups" / "file-migration.json").read_bytes() == marker
     store.close()
 
@@ -392,7 +392,7 @@ def test_api_save_export_download_replay_and_future_results(tmp_path):
 
 
 def test_older_duplicate_outside_display_buffer_is_idempotent(tmp_path):
-    store = StoreV2(tmp_path)
+    store = SessionStore(tmp_path)
     run = create_processed(store)
     for i in range(3102):
         run.append_normalized(processed(run, i + 1, i * 100))
@@ -409,7 +409,7 @@ def test_older_duplicate_outside_display_buffer_is_idempotent(tmp_path):
 def test_restart_does_not_open_sqlite_and_retains_results_profiles(
     tmp_path, monkeypatch
 ):
-    store = StoreV2(tmp_path)
+    store = SessionStore(tmp_path)
     run = create_processed(store)
     for i in range(3):
         run.append_normalized(processed(run, i + 1, i * 100))
@@ -424,7 +424,7 @@ def test_restart_does_not_open_sqlite_and_retains_results_profiles(
             AssertionError("런타임 SQL 사용")
         ),
     )
-    reopened = StoreV2(tmp_path)
+    reopened = SessionStore(tmp_path)
     assert reopened.analysis(run.run_id) == [event]
     assert (
         reopened.profile(run.profile.profile_id).model_dump()
@@ -435,7 +435,7 @@ def test_restart_does_not_open_sqlite_and_retains_results_profiles(
 
 
 def test_import_retries_after_invalid_row_and_original_is_preserved(tmp_path):
-    store = StoreV2(tmp_path)
+    store = SessionStore(tmp_path)
     buffer = io.BytesIO()
     meta = {
         "normalization": "physical_units",
@@ -553,7 +553,7 @@ def test_external_finish_updates_websocket_manifest_to_replay(tmp_path):
 
 
 def test_replay_recovers_legacy_sequence_fields_without_guessing_gaps(tmp_path):
-    store = StoreV2(tmp_path)
+    store = SessionStore(tmp_path)
     run = create_processed(store)
     for sequence in range(1, 5):
         run.append_normalized(processed(run, sequence, (sequence - 1) * 100))
@@ -579,7 +579,7 @@ def test_replay_recovers_legacy_sequence_fields_without_guessing_gaps(tmp_path):
 
 def test_closed_store_and_replay_are_not_retained_by_shared_caches(tmp_path):
     def make_closed():
-        store = StoreV2(tmp_path)
+        store = SessionStore(tmp_path)
         run = create_processed(store)
         run.append_normalized(processed(run))
         replay = store.finish_session(run.run_id)

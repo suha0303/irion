@@ -500,10 +500,13 @@ def main(argv=None):
             return 0
         model_commands = {
             "run-health": "learning.run_health19.cli",
-            "new19": "learning.new19.cli",
+            "flight-models": "learning.flight_models.cli",
         }
-        if args.action == "train" and args.arguments[:2] == ["new19", "status"]:
-            from .new19_status import client
+        if args.action == "train" and args.arguments[:2] == [
+            "flight-models",
+            "status",
+        ]:
+            from .flight_model_status import client
 
             return client(args.arguments[2:])
         if (

@@ -12,9 +12,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
 from .buffered_chart import chart
-from .local_flight import WHOLE_MODELS, write
-from .local_insights import insights
-from .message_rates import input_policy
+from .local_flight import WHOLE_MODELS, read_job, write
 from .streaming import SessionRun
 
 
@@ -29,23 +27,14 @@ class LocalLive:
         self.finish_locks = {}
         self.root = service.root / "live"
         self.root.mkdir(exist_ok=True)
-        self.delayed_bundle = os.getenv("ARION_NEW19_BUNDLE")
-        self.delayed_calibration = os.getenv("ARION_NEW19_CALIBRATION")
         self.inflight_root = (
             str(service.inflight_root) if service.inflight_root else None
         )
-        whole_models = (
-            [
-                model
-                for model in service.v02_catalog()
-                if model["task"] == "whole-run"
-            ]
-            if self.inflight_root
-            else []
-        )
+        models = service.model_catalog()
         self.whole_run_root = (
             self.inflight_root
-            if not service.whole_root and len(whole_models) == len(WHOLE_MODELS)
+            if sum(model["task"] == "whole-run" for model in models)
+            == len(WHOLE_MODELS)
             else None
         )
         for path in self.root.glob("*/state.json"):
@@ -61,38 +50,24 @@ class LocalLive:
     def folder(self, run_id):
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", run_id):
             raise ValueError("Invalid session ID")
-        if self.service.whole_root or self.inflight_root:
-            if run_id not in self.store.catalog["sessions"]:
-                raise KeyError(run_id)
-        else:
-            self.store.get(run_id)
+        if run_id not in self.store.catalog["sessions"]:
+            raise KeyError(run_id)
         return self.root / run_id
 
     def state(self, run_id):
         path = self.folder(run_id) / "state.json"
         if not path.exists():
             run = self.store.get(run_id)
-            if self.service.whole_root:
-                return dict(
-                    status="unconfigured",
-                    mode="px4_whole_run",
-                    message="PX4 UDP 세션에 전체 런 모델 4종을 연결하세요.",
-                    whole_run_models=[model for model, _ in WHOLE_MODELS],
-                )
+            available = (
+                isinstance(run, SessionRun)
+                and run.config.kind == "udp"
+                and bool(self.inflight_root)
+            )
             return dict(
                 status="unconfigured",
                 message="기체 프로파일과 로컬 모델을 연결하세요.",
-                buffered_available=(
-                    isinstance(run, SessionRun)
-                    and run.config.kind == "udp"
-                    and bool(
-                        self.inflight_root
-                        or (self.delayed_bundle and self.delayed_calibration)
-                    )
-                ),
-                buffered_parallel=bool(
-                    self.inflight_root and run.config.kind == "udp"
-                ),
+                buffered_available=available,
+                buffered_parallel=available,
             )
         state = json.loads(path.read_text(encoding="utf-8"))
         if (
@@ -129,9 +104,11 @@ class LocalLive:
         if (
             not isinstance(run, SessionRun)
             or not run.live
-            or run.config.kind == "normalized"
+            or run.config.kind != "udp"
         ):
-            raise ValueError("활성 UDP/시리얼 MAVLink 세션에서 시작해 주세요.")
+            raise ValueError("활성 PX4 MAVLink UDP 세션에서 시작해 주세요.")
+        if not self.inflight_root:
+            raise ValueError("비행 모델 경로를 확인하세요.")
         if self.service.active or self.workers:
             raise HTTPException(409, "다른 로컬 AI 작업이 실행 중입니다.")
         folder = self.folder(run_id)
@@ -153,118 +130,50 @@ class LocalLive:
         if p is None:
             raise ValueError("등록된 기체 프로파일 버전을 선택해 주세요.")
         request = {
-            k: body.get(k)
-            for k in (
-                "forecast_model",
-                "post_model",
-                "source_system",
-                "source_component",
-                "scope",
-                "imu_message",
-                "imu_id",
-                "use_active",
-                "auto_rates",
-            )
+            key: body.get(key)
+            for key in ("source_system", "source_component", "scope", "imu_id")
         }
-        request["auto_finish_disarm"] = body.get("auto_finish_disarm", False)
-        whole = bool(self.service.whole_root)
-        parallel = bool(self.inflight_root and run.config.kind == "udp")
-        if self.service.v02 and run.config.kind != "udp":
-            raise ValueError(
-                "V0.2 모델을 사용하려면 PX4 MAVLink UDP 세션을 연결하세요."
-            )
-        delayed = not whole and (parallel or body.get("mode") == "px4_buffered")
-        if body.get("candidate_job"):
-            if not (whole or parallel):
-                raise ValueError("V0.2 UDP 세션에서 후보를 선택하세요.")
-            choice = self.service.v02_candidate_selection(body["candidate_job"])
-            if (whole or not self.whole_run_root) and not any(
-                model.startswith("whole-run-" if whole else "inflight-")
-                for model in choice["candidate_models"]
-            ):
-                raise ValueError("이 세션에서 실행할 모델의 후보를 선택하세요.")
-            request.update(choice)
-        if whole:
-            if body.get("mode") != "px4_whole_run" or run.config.kind != "udp":
-                raise ValueError(
-                    "전체 런 모델 4종은 PX4 UDP 세션에서 시작하세요."
-                )
-            request.update(
-                mode="px4_whole_run",
-                auto_rates=False,
-                auto_finish_disarm=False,
-                whole_root=str(self.service.whole_root),
-                wire=str(run.wire_path),
-            )
-        elif delayed:
-            if run.config.kind != "udp" or not (
-                self.inflight_root
-                or (self.delayed_bundle and self.delayed_calibration)
-            ):
-                raise ValueError(
-                    "PX4 10초 모드에는 UDP 세션과 서버의 학습·보정 번들 설정이 필요합니다."
-                )
-            if request["auto_finish_disarm"]:
-                raise ValueError(
-                    "PX4 10초 모드는 비행 종료 버튼으로 마감해 주세요."
-                )
-            request.update(
-                mode="px4_buffered",
-                auto_rates=False,
-                wire=str(run.wire_path),
-            )
-            if parallel:
-                request["inflight_root"] = self.inflight_root
-                if self.whole_run_root:
-                    request["whole_run_root"] = self.whole_run_root
-            else:
-                request.update(
-                    new19_bundle=str(Path(self.delayed_bundle).resolve()),
-                    new19_calibration=str(
-                        Path(self.delayed_calibration).resolve()
-                    ),
-                )
-        request["telemetry_policy"] = (
-            input_policy(run, request)
-            if request.get("auto_rates") is True
-            else dict(
+        request.update(
+            imu_message="HIGHRES_IMU",
+            mode="px4_buffered",
+            inflight_root=self.inflight_root,
+            whole_run_root=self.whole_run_root,
+            telemetry_policy=dict(
                 schema="mavlink-acquisition/1",
                 transport=run.config.kind,
                 rates_hz={},
                 automatic=False,
-            )
-        )
-        request.update(
+            ),
             profile=p,
+            wire=str(run.wire_path),
             journal=str(run.path),
             output=str(folder),
             data_root=str(self.service.root),
         )
+        if body.get("candidate_job"):
+            choice = self.service.candidate_selection(body["candidate_job"])
+            if not self.whole_run_root and not any(
+                model.startswith("inflight-")
+                for model in choice["candidate_models"]
+            ):
+                raise ValueError("이 세션에서 실행할 모델의 후보를 선택하세요.")
+            request.update(choice)
         admitted = await self.service.call(
-            dict(
-                request,
-                action=(
-                    "whole_live_validate"
-                    if whole
-                    else "buffered_live_validate"
-                    if delayed
-                    else "live_validate"
-                ),
-            )
+            dict(request, action="buffered_live_validate")
         )
-        if delayed or whole:
-            request["binding"] = admitted
+        request["binding"] = admitted
         # Recheck after subprocess awaits: only one worker/job may acquire the
         # CPU.
         if self.service.active or self.workers:
             raise HTTPException(409, "다른 로컬 AI 작업이 실행 중입니다.")
         folder.mkdir()
         write(folder / "request.json", request)
-        initial = dict(status="starting", message="로컬 CPU 모델 준비 중")
-        if delayed and parallel:
-            initial.update(
-                mode="px4_buffered", forecast_models=list(admitted["models"])
-            )
+        initial = dict(
+            status="starting",
+            message="로컬 CPU 모델 준비 중",
+            mode="px4_buffered",
+            forecast_models=list(admitted["models"]),
+        )
         if request.get("candidate_job"):
             initial.update(
                 candidate_job=request["candidate_job"],
@@ -280,11 +189,6 @@ class LocalLive:
         self.service.live_busy = True
         task = asyncio.create_task(self._worker(run_id, request, env))
         self.workers[run_id] = task
-        if request.get("auto_rates") is True:
-            try:
-                self.store_sources.rates.start(run, request)
-            except ValueError as error:
-                write(folder / "rate-error.json", dict(error=str(error)))
         return self.state(run_id)
 
     async def _worker(self, run_id, request, env):
@@ -292,15 +196,11 @@ class LocalLive:
         process = None
         try:
             with (folder / "worker.log").open("wb") as log:
-                module = {
-                    "px4_buffered": "learning.new19.app_live",
-                    "px4_whole_run": "learning.new19.app_whole",
-                }.get(request.get("mode"), "localflight.live")
                 process = await asyncio.create_subprocess_exec(
                     str(self.service.python),
                     "-B",
                     "-m",
-                    module,
+                    "learning.flight_models.app_live",
                     cwd=self.service.project,
                     env=env,
                     stdin=asyncio.subprocess.PIPE,
@@ -370,8 +270,6 @@ class LocalLive:
             run = self.store.get(run_id)
             if run_id in self.store.active:
                 await self.store_sources.disconnect(run)
-                if self.service.whole_root and run.config.kind == "udp":
-                    self.finish(run_id)
                 run = await asyncio.to_thread(self.store.finish_session, run_id)
             self.finish(run_id)
             return run
@@ -393,25 +291,7 @@ def attach(app, service, store):
 
     @app.get("/api/sessions/{run_id}/local-ai")
     def state(run_id: str):
-        result = live.state(run_id)
-        if service.v02 or result.get("mode") in {
-            "px4_whole_run",
-            "px4_buffered",
-        }:
-            return JSONResponse(result)
-        result["insights"] = insights(service.root, run_id, result)
-        result["rates"] = app.state.sources.rates.status(run_id)
-        saved = store.get(run_id).path.with_suffix(".rates.json")
-        if result["rates"]["state"] == "not_requested" and saved.exists():
-            result["rates"] = dict(
-                json.loads(saved.read_text(encoding="utf-8")), recorded=True
-            )
-        error_file = live.folder(run_id) / "rate-error.json"
-        if error_file.exists():
-            result["rates"]["error"] = json.loads(
-                error_file.read_text(encoding="utf-8")
-            )["error"]
-        return result
+        return JSONResponse(live.state(run_id))
 
     @app.post("/api/sessions/{run_id}/local-ai")
     async def start(run_id: str, body: dict):
@@ -431,11 +311,9 @@ def attach(app, service, store):
         workers = getattr(app.state, "buffered_chart_workers", {})
         try:
             if comparison:
-                row = json.loads(
-                    service.job_path(comparison).read_text(encoding="utf-8")
-                )
+                row = read_job(service.job_path(comparison))
                 if (
-                    row["action"] != "v02_candidate_replay"
+                    row["action"] != "replay_candidate"
                     or row["status"] != "complete"
                     or row["request"]["run_id"] != run_id
                     or row["result"]["buffered_summary"]["wire_sha256"]
@@ -471,10 +349,10 @@ def attach(app, service, store):
             ) from error
         rows = []
         for path in (service.root / "jobs").glob("*.json"):
-            row = json.loads(path.read_text(encoding="utf-8"))
+            row = read_job(path)
             request = row["request"]
             if (
-                row["action"] == "v02_candidate_replay"
+                row["action"] == "replay_candidate"
                 and request.get("run_id") == run_id
             ):
                 rows.append(
@@ -515,15 +393,13 @@ def attach(app, service, store):
             saved = json.loads(
                 (folder / "request.json").read_text(encoding="utf-8")
             )
-            choice = service.v02_candidate_selection(
-                request.get("candidate_job")
-            )
-            output = service.root / "v02-replays" / uuid4().hex
+            choice = service.candidate_selection(request.get("candidate_job"))
+            output = service.root / "candidate-replays" / uuid4().hex
             return service.create_job(
                 {
                     **saved,
                     **choice,
-                    "action": "v02_candidate_replay",
+                    "action": "replay_candidate",
                     "run_id": run_id,
                     "inflight_root": live.inflight_root,
                     "whole_run_root": live.whole_run_root,

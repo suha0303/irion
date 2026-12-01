@@ -33,7 +33,7 @@ from .npz_replay import NpzReplay
 from .providers import ProviderRegistry, contract_for
 from .schemas import AIConnection, DemoRequest
 from .service import installation_id
-from .store_v2 import StoreV2 as Store
+from .session_store import SessionStore as Store
 from .streaming import LiveSources, SessionRun
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -175,7 +175,6 @@ def _create_app(data_dir=None):
     def health():
         return {
             "status": "ok",
-            "version": "0.4.0",
             "storage": "files",
             "application": "arion-dashboard",
             "installation_id": installation_id(),
@@ -185,8 +184,7 @@ def _create_app(data_dir=None):
             ),
             "scope": "local-replay-and-live",
             "live_available": True,
-            "whole_run_only": local_flight.whole_root is not None,
-            "edition": "v0.2" if local_flight.v02 else "legacy",
+            "model_count": len(local_flight.model_catalog()),
         }
 
     @application.get("/api/runs")

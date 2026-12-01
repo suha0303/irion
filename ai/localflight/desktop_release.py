@@ -1,4 +1,4 @@
-"""Assemble ARION V0.2 desktop release candidates with a bundled CPU runtime."""
+"""Assemble ARION desktop installers with a bundled CPU runtime."""
 
 import argparse
 import json
@@ -18,7 +18,7 @@ from .distribution import (
     copy_regular,
     copy_tree,
     prune_overlay_metadata,
-    stage_v02_models,
+    stage_flight_models,
     ui_source,
 )
 
@@ -92,8 +92,8 @@ def stage_core(core, ui, models, runtime, ui_packages):
     for name in ("localflight", "learning", "execution", "src"):
         copy_tree(ROOT / "ai" / name, core / "ai" / name, python_only=True)
     for name in ("backend/arion", "frontend/dist"):
-        copy_tree(ui / name, core / "irion-upload/UI" / name)
-    stage_v02_models(models, core / "models/v02")
+        copy_tree(ui / name, core / "UI" / name)
+    stage_flight_models(models, core / "models")
     copy_runtime(core / "runtime", runtime, ui_packages)
     license_path = ui.parent / "LICENSE"
     if license_path.is_file():
@@ -190,7 +190,7 @@ def build(args):
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     ext = {"linux": "deb", "win32": "exe", "darwin": "dmg"}[sys.platform]
-    asset = output / f"ARION-{version}-{target}.{ext}"
+    asset = output / f"ARION-{target}.{ext}"
     sha_file = asset.with_name(asset.name + ".sha256")
     if asset.exists() or sha_file.exists():
         raise ValueError("The release asset already exists")

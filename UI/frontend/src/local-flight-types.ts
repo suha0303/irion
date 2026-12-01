@@ -132,7 +132,7 @@ export type EventDetection = {
 
 export type V02Task = 'inflight' | 'whole-run';
 export type V02Role = 'adaptation' | 'calibration' | 'evaluation';
-export type V02Model = { id: string; label: string; task: V02Task };
+export type FlightModel = { id: string; label: string; task: V02Task };
 export type V02Rule = 'original' | 'x500' | 'calibrated';
 export const V02_RULES = [
   ['original', '원본 모델 · 기존 기준'],
@@ -140,12 +140,12 @@ export const V02_RULES = [
   ['calibrated', '파인튜닝 모델 · 전용 보정 기준'],
 ] as const;
 export type V02Prediction = 'original' | 'adapted' | 'persistence';
-export type V02Threshold = {
+export type ModelThreshold = {
   score: number | null;
   threshold: number;
   alarm: boolean | null;
 };
-export type V02Evaluation = {
+export type ModelEvaluation = {
   prepared_sha256: string;
   source_sha256?: string;
   filename: string;
@@ -177,11 +177,11 @@ export type V02Evaluation = {
     start_us: number;
     end_us: number;
     scored_frames: number;
-    whole_decisions?: Partial<Record<V02Rule, V02Threshold>>;
+    whole_decisions?: Partial<Record<V02Rule, ModelThreshold>>;
   }[];
 };
-export type V02ModelResult = { model_id: string; task: V02Task; evaluation: V02Evaluation[] };
-export type V02Candidate = V02ModelResult & {
+export type FlightModelResult = { model_id: string; task: V02Task; evaluation: ModelEvaluation[] };
+export type ModelCandidate = FlightModelResult & {
   profile_name: string;
   active: false;
   review_status: 'pending';
@@ -189,7 +189,7 @@ export type V02Candidate = V02ModelResult & {
   counts: Record<V02Role, number>;
   thresholds: number[];
 };
-export type V02Result = {
+export type FlightAnalysisResult = {
   filename?: string;
   candidate_job?: string | null;
   coverage?: {
@@ -199,8 +199,8 @@ export type V02Result = {
     timeline: RunInterval[];
   };
   failures: Record<string, string>;
-  analyses: V02ModelResult[];
-  candidates: V02Candidate[];
+  analyses: FlightModelResult[];
+  candidates: ModelCandidate[];
 };
 
 export type Job = {
@@ -225,7 +225,7 @@ export type Job = {
     total?: number;
   };
   result?: {
-    v02?: V02Result;
+    flight_analysis?: FlightAnalysisResult;
     counts?: Record<string, number>;
     note?: string;
     missing?: string[];

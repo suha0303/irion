@@ -77,7 +77,11 @@ core.[0-9]*
 /ai/models/
 /simulation/data/public/*.csv
 /upload-branches/
-/irion-upload/
 /ai/**/*.safetensors
 /ai/**/*.pt
 /ai/**/*.pth
+
+# Local desktop development artifacts and private flight data.
+.DS_Store
+/real-flight-logs/
+/학적/

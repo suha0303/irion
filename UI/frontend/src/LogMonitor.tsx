@@ -166,13 +166,11 @@ function LogPlayback({
 }
 
 export default function LogMonitor({
-  isV02,
   uploadedLog,
   selectedId,
   selectLog,
   openInspection,
 }: {
-  isV02: boolean;
   uploadedLog: Job | null;
   selectedId: string;
   selectLog: (id: string) => void;
@@ -298,7 +296,6 @@ export default function LogMonitor({
           <LogAnalysis
             log={log}
             jobs={jobs}
-            isV02={isV02}
             openInspection={openInspection}
             onJob={(job) => setJobs((rows) => [job, ...rows.filter((row) => row.id !== job.id)])}
             liveBusy={liveBusy}

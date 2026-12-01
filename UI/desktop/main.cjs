@@ -30,11 +30,11 @@ async function startBackend() {
   const root = path.join(process.resourcesPath, 'arion-core');
   const runtime = path.join(root, 'runtime');
   const python = path.join(runtime, process.platform === 'win32' ? 'python.exe' : 'bin/python3.10');
-  const backendDir = path.join(root, 'irion-upload/UI/backend');
+  const backendDir = path.join(root, 'UI/backend');
   const data = dataDirectory();
   fs.mkdirSync(data, { recursive: true });
   const log = fs.openSync(path.join(data, 'desktop.log'), 'a');
-  const { PYTHONPATH, PYTHONHOME, ARION_V02_WHOLE_ROOT, ARION_NEW19_WHOLE_ROOT, ...parent } = process.env;
+  const { PYTHONPATH, PYTHONHOME, ...parent } = process.env;
   try {
     backend = spawn(python, ['-s', '-B', '-m', 'arion.desktop'], {
       cwd: backendDir,
@@ -47,7 +47,7 @@ async function startBackend() {
         ARION_AI_ROOT: root,
         ARION_AI_PYTHON: python,
         ARION_DATA_DIR: data,
-        ARION_V02_INFLIGHT_ROOT: path.join(root, 'models/v02'),
+        ARION_MODEL_ROOT: path.join(root, 'models'),
         OMP_NUM_THREADS: '1',
         OPENBLAS_NUM_THREADS: '1',
         MKL_NUM_THREADS: '1',
@@ -82,8 +82,8 @@ async function startBackend() {
     try {
       const response = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(1000) });
       const health = await response.json();
-      if (health?.edition === 'v0.2' && health.status === 'ok') return url;
-      lastHealth = `HTTP ${response.status} · ${health?.edition ?? '버전 확인 실패'}`;
+      if (health?.status === 'ok' && health.model_count === 8) return url;
+      lastHealth = `HTTP ${response.status} · ${health?.model_count ?? 0}개 모델`;
     } catch (error) {
       lastHealth = error.cause?.code || error.message;
     }
@@ -138,7 +138,7 @@ if (!app.requestSingleInstanceLock()) {
       const catalog = await fetch(`${url}/api/local-ai/catalog`).then((response) => response.json());
       const title = window.getTitle();
       if (title !== 'ARION · 비행 인사이트' || catalog.models?.length !== 8) {
-        throw new Error(`데스크톱 화면 또는 V0.2 모델 확인 실패: ${JSON.stringify({
+        throw new Error(`데스크톱 화면 또는 비행 모델 확인 실패: ${JSON.stringify({
           title, models: catalog.models?.length,
         })}`);
       }

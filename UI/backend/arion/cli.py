@@ -5,7 +5,7 @@ import json
 import unicodedata
 from pathlib import Path
 
-from .store_v2 import StoreV2 as Store
+from .session_store import SessionStore as Store
 
 
 def main():

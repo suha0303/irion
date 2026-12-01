@@ -30,10 +30,10 @@ VALIDATION_BATCH = {
 PROTOCOL = "capstone.mavlink-preparation/1"
 ATTEMPTS = 3
 CODE = (
-    "ai/learning/new19/buffered.py",
-    "ai/learning/new19/transport.py",
-    "ai/learning/new19/data.py",
-    "ai/learning/new19/prepare_capture.py",
+    "ai/learning/flight_models/buffered.py",
+    "ai/learning/flight_models/transport.py",
+    "ai/learning/flight_models/data.py",
+    "ai/learning/flight_models/prepare_capture.py",
     "ai/localflight/mavlink_input.py",
     "ai/localflight/prepare.py",
     "ai/localflight/operating.py",
@@ -176,7 +176,7 @@ def run_flight(item, output, identity, env, fd, stop):
                 "-X",
                 "faulthandler",
                 "-m",
-                "learning.new19.prepare_capture",
+                "learning.flight_models.prepare_capture",
             ],
             input=json.dumps(job),
             text=True,

@@ -1,38 +1,24 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import LocalLive from './LocalLive';
-import LocalInsights, { LocalModelCards } from './LocalInsights';
 import { useLocalAI } from './useLocalAI';
-import { localAlarms } from './local-insights';
-import {
-  ArrowRight,
-  CircleAlert,
-  FileUp,
-  FlaskConical,
-  Info,
-  Link2,
-  Radio,
-  Wind,
-  X,
-} from 'lucide-react';
+import { CircleAlert, FileUp, Link2, Radio, Wind, X } from 'lucide-react';
 import { ApiError, api, post, upload } from './api';
 import { FlightBar, FlightPose, MonitorCharts, ObservationStrip } from './FlightMonitorViews';
 import PlaybackDock from './PlaybackDock';
-import { Diagnostics, EventDetail, EventList } from './Panels';
-import type { Detection, Manifest, Metrics, Point, ProviderState } from './types';
+import { Diagnostics } from './Panels';
+import type { Manifest, Point } from './types';
 import type { Job } from './local-flight-types';
-import { detectionKey, statusLabel } from './types';
+import { statusLabel } from './types';
 import { useReplay } from './useReplay';
-import { ProviderCards, ProviderDialog, SourceDialog } from './Integrations';
+import { SourceDialog } from './SourceDialog';
 import { useServerHealth } from './useServerHealth';
-import { compareModels } from './comparison';
 import { ArchivePanel } from './ArchivePanel';
 import './extension.css';
 
-const LocalFlight = lazy(() => import('./LocalFlight'));
-const V02Workspace = lazy(() => import('./V02Workspace'));
+const AircraftWorkspace = lazy(() => import('./AircraftWorkspace'));
 const LogMonitor = lazy(() => import('./LogMonitor'));
 
-type Tab = 'monitor' | 'log-monitor' | 'events' | 'diagnostics' | 'local';
+type Tab = 'monitor' | 'log-monitor' | 'diagnostics' | 'local';
 const titles = {
   monitor: ['실시간 비행 모니터링', 'MAVLink 연결 또는 저장된 수신 기록을 확인하세요.'],
   'log-monitor': ['로그 모니터링', '가져온 PX4 ULog와 ArduPilot BIN 기록을 확인하세요.'],
@@ -40,7 +26,6 @@ const titles = {
     '로컬 AI · 기체 관리',
     '기체 정보부터 로그 준비, 분석과 파인튜닝까지 단계별로 진행하세요.',
   ],
-  events: ['이상 구간 분석', '판정 시점과 관측 데이터를 나란히 살펴보세요.'],
   diagnostics: ['데이터 진단', '선택한 비행의 수신 주기, 누락과 입력 상태를 확인합니다.'],
 };
 
@@ -55,7 +40,6 @@ export default function App() {
   });
   const [selectedTab, setTab] = useState<Tab>('monitor');
   const [points, setPoints] = useState<Point[]>([]);
-  const [metrics, setMetrics] = useState<Metrics | null>(null);
   const [error, setError] = useState('');
   const [retryFile, setRetryFile] = useState<File | null>(null);
   const [uploadedLog, setUploadedLog] = useState<Job | null>(null);
@@ -64,32 +48,19 @@ export default function App() {
   const server = useServerHealth();
   const [busy, setBusy] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
-  const [selected, setSelected] = useState<string | null>(null);
   const [batteryMetric, setBatteryMetric] = useState('battery_current_a');
-  const [aiModal, setAiModal] = useState(false);
-  const [providerId, setProviderId] = useState('lstm');
-  const [providerFilter, setProviderFilter] = useState('all');
   const [sourceModal, setSourceModal] = useState(false);
   const [localVisited, setLocalVisited] = useState(false);
   const openLocal = () => {
     setLocalVisited(true);
     setTab('local');
   };
-  const [providerDefs, setProviderDefs] = useState<ProviderState[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
   const run = runs.find((r) => r.run_id === runId);
   const availableRunId = run?.run_id ?? '';
   const local = useLocalAI(availableRunId);
-  const hasLocal = availableRunId.startsWith('live-');
-  const wholeRun = local.state.mode === 'px4_whole_run';
-  const bufferedRun = local.state.mode === 'px4_buffered' || local.state.buffered_parallel === true;
-  const isV02 = server.edition === 'v0.2';
-  const Workspace = isV02 ? V02Workspace : LocalFlight;
-  const legacyAnalysis = server.edition === 'legacy' && !wholeRun && !bufferedRun;
-  const externalAnalysis = legacyAnalysis && !hasLocal;
-  const tab = selectedTab === 'events' && !legacyAnalysis ? 'monitor' : selectedTab;
+  const tab = selectedTab;
   const viewingFlight = tab !== 'local' && tab !== 'log-monitor';
-  const localRows = legacyAnalysis ? localAlarms(local.state) : [];
   const isLive = run?.source_kind === 'live';
   const { frame, playback, connection, command } = useReplay(availableRunId, isLive);
   useEffect(() => {
@@ -101,18 +72,8 @@ export default function App() {
       }
     }
   }, [runId]);
-  const configure = (id = 'lstm') => {
-    setProviderId(id);
-    setAiModal(true);
-  };
   const cursor = frame?.t_ms ?? 0;
   const connected = connection === 'connected';
-  const events = legacyAnalysis ? (frame?.events ?? []) : [];
-  const selectedEvent = events.find((e) => detectionKey(e) === selected) ?? null;
-  const filteredEvents = events.filter(
-    (e) => providerFilter === 'all' || (e.provider_id ?? 'legacy') === providerFilter,
-  );
-
   const reload = useCallback(async (preferred?: string) => {
     const data = await api<Manifest[]>('/runs');
     setRuns(data);
@@ -140,25 +101,10 @@ export default function App() {
     };
   }, [server.status, reload]);
   useEffect(() => {
-    if (server.status !== 'online' || !externalAnalysis) return;
-    let cancelled = false;
-    api<ProviderState[]>('/analysis/providers')
-      .then((data) => {
-        if (!cancelled) setProviderDefs(data);
-      })
-      .catch((e) => {
-        if (!cancelled) setError(e.message);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [server.status, externalAnalysis]);
-  useEffect(() => {
     // A remembered selection may belong to a different local data directory.
     if (!availableRunId || !viewingFlight) return;
     let stale = false;
     setPoints([]);
-    setSelected(null);
     api<{ points: Point[] }>(`/runs/${availableRunId}/series`)
       .then((series) => {
         if (!stale) setPoints(series.points);
@@ -190,27 +136,10 @@ export default function App() {
     }
   };
   useEffect(() => {
-    if (tab !== 'diagnostics' || !externalAnalysis) return;
-    let stale = false;
-    const update = () =>
-      api<Metrics>('/metrics')
-        .then((data) => {
-          if (!stale) setMetrics(data);
-        })
-        .catch(() => {});
-    update();
-    const interval = setInterval(update, 2000);
-    return () => {
-      stale = true;
-      clearInterval(interval);
-    };
-  }, [tab, externalAnalysis]);
-  useEffect(() => {
     const keypress = (e: KeyboardEvent) => {
       if (
         e.code === 'Space' &&
         !['INPUT', 'BUTTON', 'SELECT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName) &&
-        !aiModal &&
         !sourceModal &&
         viewingFlight &&
         runId
@@ -218,8 +147,7 @@ export default function App() {
         e.preventDefault();
         command((isLive ? playback.following : playback.playing) ? 'pause' : 'play');
       }
-      if (e.code === 'Escape' && (aiModal || sourceModal)) {
-        setAiModal(false);
+      if (e.code === 'Escape' && sourceModal) {
         setSourceModal(false);
       }
     };
@@ -248,29 +176,6 @@ export default function App() {
       if (fileInput.current) fileInput.current.value = '';
     }
   }
-  async function toggleDemo() {
-    try {
-      await post(`/runs/${runId}/analysis-demo`, { enabled: !frame?.fixture_mode });
-      setSelected(null);
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
-  const chooseEvent = (event: Detection) => {
-    command('pause');
-    command('seek', { t_ms: event.decided_at_ms });
-    setSelected(detectionKey(event));
-    setTab('events');
-  };
-  const comparison = compareModels(
-    connected ? frame?.active_by_provider?.lstm : null,
-    connected ? frame?.active_by_provider?.transformer : null,
-  );
-  const extraProviders = externalAnalysis
-    ? (frame?.providers
-        ?.filter((p) => !['lstm', 'transformer'].includes(p.provider_id))
-        .map((p) => p.provider_id) ?? [])
-    : [];
   return (
     <div className="app-shell balanced-workspace">
       <input
@@ -292,26 +197,19 @@ export default function App() {
             }}
             aria-label="ARION 실시간 비행 모니터링"
           >
-            ARION<small>{isV02 ? 'FLIGHT INSIGHTS · V0.2' : 'FLIGHT INSIGHTS'}</small>
+            ARION<small>FLIGHT INSIGHTS</small>
           </a>
           <nav aria-label="주요 화면">
-            {(['monitor', 'log-monitor', 'events', 'local', 'diagnostics'] as Tab[])
-              .filter((key) => key !== 'events' || legacyAnalysis)
-              .map((key) => (
-                <button
-                  key={key}
-                  className={tab === key ? 'active' : ''}
-                  onClick={() => (key === 'local' ? openLocal() : setTab(key))}
-                  aria-current={tab === key ? 'page' : undefined}
-                >
-                  {titles[key][0]}
-                  {key === 'events' && (hasLocal ? localRows.length : events.length) > 0 && (
-                    <span className="nav-event-count">
-                      {hasLocal ? localRows.length : events.length}
-                    </span>
-                  )}
-                </button>
-              ))}
+            {(['monitor', 'log-monitor', 'local', 'diagnostics'] as Tab[]).map((key) => (
+              <button
+                key={key}
+                className={tab === key ? 'active' : ''}
+                onClick={() => (key === 'local' ? openLocal() : setTab(key))}
+                aria-current={tab === key ? 'page' : undefined}
+              >
+                {titles[key][0]}
+              </button>
+            ))}
           </nav>
           <span className={`server-indicator ${server.status}`} role="status">
             <i />
@@ -326,15 +224,9 @@ export default function App() {
           <div className="page-heading">
             <div>
               <h1>{titles[tab][0]}</h1>
-              <p>
-                {tab === 'local' && server.wholeRunOnly
-                  ? '등록 기체와 연결된 전체 런 모델을 확인하세요.'
-                  : titles[tab][1]}
-              </p>
+              <p>{titles[tab][1]}</p>
             </div>
-            {(tab === 'monitor' ||
-              tab === 'log-monitor' ||
-              (tab === 'local' && server.wholeRunOnly)) && (
+            {(tab === 'monitor' || tab === 'log-monitor') && (
               <div className="heading-actions">
                 {tab === 'monitor' && (
                   <button
@@ -368,7 +260,7 @@ export default function App() {
                   터미널에서 대시보드 폴더의 <code>./server.sh start</code>를 실행하세요. 화면과
                   업로드는 서버가 실행 중일 때 동작합니다.
                 </p>
-                <small>소스 실행: 프로젝트의 UI 폴더 · 설치형 실행: ./drone-local start</small>
+                <small>설치형 앱은 ARION을 닫은 뒤 다시 여세요.</small>
               </div>
               <button className="button small" onClick={() => server.check()}>
                 연결 다시 확인
@@ -405,10 +297,10 @@ export default function App() {
               </button>
             </div>
           )}
-          {localVisited && server.edition && (
+          {localVisited && (
             <div hidden={tab !== 'local'} className="local-management-page">
               <Suspense fallback={<div role="status">기체 관리 화면을 불러오는 중…</div>}>
-                <Workspace
+                <AircraftWorkspace
                   active={tab === 'local' && server.status === 'online'}
                   uploadedLog={uploadedLog}
                   preparationLog={preparationLog}
@@ -421,13 +313,11 @@ export default function App() {
           {tab === 'log-monitor' && server.status === 'online' && (
             <Suspense fallback={<div role="status">로그 모니터링을 불러오는 중…</div>}>
               <LogMonitor
-                isV02={isV02}
                 uploadedLog={uploadedLog}
                 selectedId={selectedLogId}
                 selectLog={setSelectedLogId}
                 openInspection={(job) => {
-                  if (isV02) setPreparationLog({ ...job });
-                  else setUploadedLog({ ...job });
+                  setPreparationLog({ ...job });
                   openLocal();
                 }}
               />
@@ -505,209 +395,36 @@ export default function App() {
                   </div>
                 </div>
               )}
-              {externalAnalysis && frame?.fixture_mode && (
-                <div className="notice warning fixture-banner">
-                  <FlaskConical size={18} />
-                  <div>
-                    <strong>시험용 AI 응답 모드</strong>
-                    <span>
-                      표시되는 판정은 화면 검증용이며, 실제 고장이나 모델 탐지 결과가 아닙니다.
-                    </span>
-                  </div>
-                  <button className="text-button" onClick={toggleDemo}>
-                    시험 종료
-                    <X size={13} />
-                  </button>
-                </div>
-              )}
               {tab === 'monitor' && (
                 <>
-                  {isV02 && <ObservationStrip frame={frame} available={connected} />}
-                  {hasLocal &&
-                    (legacyAnalysis ||
-                      bufferedRun ||
-                      (wholeRun && run.session?.kind === 'udp')) && (
-                      <LocalLive
-                        key={runId}
-                        runId={runId}
-                        live={!!isLive}
-                        manage={openLocal}
-                        state={local.state}
-                        onState={local.setState}
-                        recordedDurationMs={run.duration_ms}
-                      />
-                    )}
-                  <ArchivePanel run={run} frame={frame} />
-                  <FlightPose
-                    frame={frame}
-                    points={points}
-                    available={connected}
-                    aside={
-                      legacyAnalysis ? (
-                        <aside
-                          className="model-comparison"
-                          aria-label={hasLocal ? '선택한 로컬 모델 상태' : '외부 모델 비교'}
-                        >
-                          <div className="comparison-heading">
-                            <h2>모델 비교</h2>
-                            <span>관측과 별도 판정</span>
-                          </div>
-                          {hasLocal ? (
-                            <LocalModelCards
-                              state={local.state}
-                              error={local.error}
-                              showEvents={() => setTab('events')}
-                            />
-                          ) : (
-                            <>
-                              <ProviderCards
-                                frame={frame}
-                                connected={connected}
-                                configure={configure}
-                                providerIds={['lstm', 'transformer']}
-                                choose={chooseEvent}
-                                offline={server.status === 'offline'}
-                              />
-                              <div className={`comparison-summary ${comparison.state}`}>
-                                <Info size={15} />
-                                <span>{comparison.label}</span>
-                              </div>
-                            </>
-                          )}
-                        </aside>
-                      ) : undefined
-                    }
-                  />
-                  {!isV02 && <ObservationStrip frame={frame} available={connected} />}
-                  {extraProviders.length > 0 && (
-                    <details className="extra-providers">
-                      <summary>추가 분석 제공자 {extraProviders.length}개</summary>
-                      <ProviderCards
-                        frame={frame}
-                        connected={connected}
-                        configure={configure}
-                        providerIds={extraProviders}
-                        choose={chooseEvent}
-                        offline={server.status === 'offline'}
-                      />
-                    </details>
+                  <ObservationStrip frame={frame} available={connected} />
+                  {run.session?.kind === 'udp' && availableRunId.startsWith('live-') && (
+                    <LocalLive
+                      key={runId}
+                      runId={runId}
+                      live={!!isLive}
+                      manage={openLocal}
+                      state={local.state}
+                      onState={local.setState}
+                      recordedDurationMs={run.duration_ms}
+                    />
                   )}
+                  <ArchivePanel run={run} frame={frame} />
+                  <FlightPose frame={frame} points={points} available={connected} />
                   <MonitorCharts
                     points={points}
                     cursor={cursor}
                     metric={batteryMetric}
                     onMetric={setBatteryMetric}
                   />
-                  {legacyAnalysis &&
-                    (hasLocal ? (
-                      <section className="panel event-summary">
-                        <div className="panel-heading">
-                          <h2>로컬 AI 판정 이력</h2>
-                          <button className="text-button" onClick={() => setTab('events')}>
-                            전체 보기
-                          </button>
-                        </div>
-                        <div className="inner">
-                          <p>
-                            {local.state.insights?.history_available
-                              ? `실시간 기록 경보 ${local.state.insights.alarm_count}건`
-                              : '실시간 경보 이력 없음'}
-                          </p>
-                          <p>
-                            저장 로그 기준 초과{' '}
-                            {localRows.filter((row) => row.source === 'log').length}시점
-                          </p>
-                          <p>예측과 종료 후 모델의 결과를 이상 구간 분석에서 확인하세요.</p>
-                        </div>
-                      </section>
-                    ) : (
-                      <section className="panel event-summary">
-                        <div className="panel-heading">
-                          <div>
-                            <span className="eyebrow">DETECTION TIMELINE</span>
-                            <h2>
-                              판정 이력 <span className="heading-note">{events.length}건</span>
-                            </h2>
-                          </div>
-                          <button className="text-button" onClick={() => setTab('events')}>
-                            전체 보기
-                            <ArrowUpRightIcon />
-                          </button>
-                        </div>
-                        <EventList events={events} selected={selected} choose={chooseEvent} />
-                        <div className="event-summary-foot">
-                          <Info size={14} />
-                          {frame?.fixture_mode
-                            ? '시험용 응답의 판정 시각을 따라 표시합니다.'
-                            : '이상 점수는 고장 확률이나 건강도 %가 아닙니다.'}
-                        </div>
-                      </section>
-                    ))}
-                </>
-              )}
-              {tab === 'events' && hasLocal && (
-                <LocalInsights key={runId} state={local.state} error={local.error} />
-              )}
-              {tab === 'events' && !hasLocal && (
-                <>
-                  <div className="event-tools">
-                    <div>
-                      <Info size={16} />
-                      <span>
-                        재생 시각까지 도착한 판정만 표시됩니다. 이벤트를 누르면 판정 시점으로
-                        이동합니다.
-                      </span>
-                    </div>
-                    <button
-                      className={`button ${frame?.fixture_mode ? 'amber-button' : ''}`}
-                      disabled={isLive}
-                      onClick={toggleDemo}
-                    >
-                      <FlaskConical size={16} />
-                      {frame?.fixture_mode ? '시험 이벤트 끄기' : '시험 이벤트 켜기'}
-                    </button>
-                  </div>
-                  <ProviderCards
-                    frame={frame}
-                    connected={connected}
-                    configure={configure}
-                    choose={chooseEvent}
-                    offline={server.status === 'offline'}
-                  />
-                  <label className="provider-filter">
-                    제공자 필터{' '}
-                    <select
-                      className="text-input"
-                      value={providerFilter}
-                      onChange={(e) => setProviderFilter(e.target.value)}
-                    >
-                      <option value="all">전체 제공자</option>
-                      {providerDefs.map((p) => (
-                        <option value={p.provider_id} key={p.provider_id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <div className="events-layout">
-                    <section className="panel">
-                      <div className="panel-heading">
-                        <h2>판정 이력</h2>
-                        <span className="pill neutral">{events.length}건</span>
-                      </div>
-                      <EventList events={filteredEvents} selected={selected} choose={chooseEvent} />
-                    </section>
-                    <EventDetail event={selectedEvent} points={points} cursor={cursor} />
-                  </div>
                 </>
               )}
               {tab === 'diagnostics' && (
                 <Diagnostics
                   run={run}
                   frame={connected ? frame : null}
-                  metrics={metrics}
+                  metrics={null}
                   localAI={local.state}
-                  connectAI={externalAnalysis ? () => configure() : undefined}
                 />
               )}
             </>
@@ -722,22 +439,11 @@ export default function App() {
             playback={playback}
             command={command}
             available={connected}
-            events={events}
-            onEvent={chooseEvent}
           />
         )}
       </div>
-      {externalAnalysis && aiModal && run && (
-        <ProviderDialog
-          runId={runId}
-          initial={providerId}
-          providers={providerDefs}
-          close={() => setAiModal(false)}
-        />
-      )}
       {sourceModal && (
         <SourceDialog
-          isV02={isV02}
           close={() => setSourceModal(false)}
           created={(m) => {
             setRuns((previous) => [m, ...previous.filter((r) => r.run_id !== m.run_id)]);
@@ -748,8 +454,4 @@ export default function App() {
       )}
     </div>
   );
-}
-
-function ArrowUpRightIcon() {
-  return <ArrowRight size={14} />;
 }

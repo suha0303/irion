@@ -10,27 +10,27 @@ import {
 import {
   jobFilename,
   type Job,
-  type V02Model,
-  type V02Result,
-  type V02Threshold,
+  type FlightModel,
+  type FlightAnalysisResult,
+  type ModelThreshold,
 } from './local-flight-types';
-import { CandidatePicker } from './V02FlightCandidates';
-import V02JobResult from './V02JobResult';
-import ModelSelection, { modelIds, modelLabel } from './V02ModelSelection';
+import { CandidatePicker } from './FlightModelCandidates';
+import AnalysisJobResult from './AnalysisJobResult';
+import ModelSelection, { modelIds, modelLabel } from './ModelSelection';
 
 function belongsToLog(job: Job, log: Job) {
   const hash = log.result?.sha256;
   return (
     (!!hash &&
       (job.result?.source_sha256 === hash ||
-        job.result?.v02?.analyses.some((model) =>
+        job.result?.flight_analysis?.analyses.some((model) =>
           model.evaluation.some((row) => row.source_sha256 === hash),
         ))) ||
     (!!log.request?.path && job.request?.path === log.request.path)
   );
 }
 
-function LogPostflight({ result }: { result?: V02Result }) {
+function LogPostflight({ result }: { result?: FlightAnalysisResult }) {
   const models = result?.analyses.filter((model) => model.task === 'whole-run') ?? [];
   const failed = Object.keys(result?.failures ?? {}).some((id) => id.startsWith('whole-run-'));
   return (
@@ -51,7 +51,7 @@ function LogPostflight({ result }: { result?: V02Result }) {
               return row.segments.map((segment) => segment.whole_decisions?.[rule]);
             });
             const available = decisions.filter(
-              (item): item is V02Threshold => item != null && item.alarm != null,
+              (item): item is ModelThreshold => item != null && item.alarm != null,
             );
             const worst = available.reduce<(typeof available)[number] | undefined>(
               (best, current) =>
@@ -83,7 +83,7 @@ const dateTime = new Intl.DateTimeFormat('ko-KR', {
 });
 
 function resultDescription(job: Job) {
-  const result = job.result?.v02;
+  const result = job.result?.flight_analysis;
   const models = result?.analyses.map((model) => model.model_id) ?? job.request?.models ?? [];
   const candidate = result?.candidate_job ?? job.request?.candidate_job;
   const scope =
@@ -110,7 +110,7 @@ function resultDescription(job: Job) {
 export default function LogAnalysis({
   log,
   jobs,
-  isV02,
+
   openInspection,
   onJob,
   liveBusy,
@@ -118,13 +118,13 @@ export default function LogAnalysis({
 }: {
   log: Job;
   jobs: Job[];
-  isV02: boolean;
+
   openInspection: (job: Job) => void;
   onJob: (job: Job) => void;
   liveBusy: boolean;
   timeline?: MonitorTimeline;
 }) {
-  const [models, setModels] = useState<V02Model[]>([]);
+  const [models, setModels] = useState<FlightModel[]>([]);
   const [base, setBase] = useState('all');
   const [packageId, setPackageId] = useState('');
   const [preparedId, setPreparedId] = useState('');
@@ -135,12 +135,12 @@ export default function LogAnalysis({
     (job) => job.action === 'prepare' && job.status === 'complete' && belongsToLog(job, log),
   );
   const input = prepared.find((job) => job.id === preparedId) ?? prepared[0];
-  const analyses = jobs.filter((job) => job.action === 'v02_analyze' && belongsToLog(job, log));
+  const analyses = jobs.filter((job) => job.action === 'analyze_logs' && belongsToLog(job, log));
   const analysis =
     analyses.find((job) => job.id === analysisId) ??
     analyses.find((job) => job.status === 'complete') ??
     analyses[0];
-  const result = analysis?.result?.v02;
+  const result = analysis?.result?.flight_analysis;
   const coverage = result?.coverage;
   const interval = coverage?.timeline.filter((item) => item.reason === 'analyzed') ?? [];
   const origin = timeline?.originUs;
@@ -150,11 +150,11 @@ export default function LogAnalysis({
     : localBusy
       ? '진행 중인 로컬 AI 작업이 끝나면 새 분석을 시작할 수 있습니다.'
       : '';
-  const enabled = isV02 && Boolean(input);
+  const enabled = Boolean(input);
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
-    void api<{ models: V02Model[] }>('/local-ai/catalog', { signal: controller.signal }).then(
+    void api<{ models: FlightModel[] }>('/local-ai/catalog', { signal: controller.signal }).then(
       (value) => {
         if (!controller.signal.aborted) setModels(value.models);
       },
@@ -170,7 +170,7 @@ export default function LogAnalysis({
     setStarting(true);
     setError('');
     try {
-      const job = await post<Job>('/local-ai/v02/analyze', {
+      const job = await post<Job>('/local-ai/flight-models/analyze', {
         prepared_job: input.id,
         ...(packageId ? { candidate_job: packageId } : { models: modelIds(models, base) }),
       });
@@ -277,18 +277,14 @@ export default function LogAnalysis({
               </button>
             </>
           ) : (
-            <p>
-              {isV02
-                ? '로그 검사에서 기체 프로파일과 분석 구간을 저장하세요.'
-                : '기체 관리에서 로그 분석을 실행하세요.'}
-            </p>
+            <p>로그 검사에서 기체 프로파일과 분석 구간을 저장하세요.</p>
           )}
           {error && <p role="alert">{error}</p>}
         </div>
       </details>
       <LogPostflight result={result} />
       {result && analysis ? (
-        <V02JobResult
+        <AnalysisJobResult
           key={analysis.id}
           jobId={analysis.id}
           result={result}
