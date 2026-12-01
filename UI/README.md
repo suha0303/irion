@@ -2,7 +2,7 @@
 
 ## 실행
 
-앱 화면을 소스에서 개발할 때는 저장소 루트에서 실행합니다. 모델 묶음은 `manifest.json`, `SHA256SUMS`와 모델 8종이 들어 있는 디렉터리입니다.
+앱 화면을 소스에서 개발할 때는 저장소 루트에서 실행합니다. Git 클론에 포함된 `release-inputs/models`에는 기본 모델 8종과 `manifest.json`, `SHA256SUMS`가 들어 있습니다.
 
 ```bash
 ./UI/setup.sh
